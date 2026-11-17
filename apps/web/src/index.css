@@ -4687,6 +4687,8 @@ button.chip, .chip-btn { cursor: pointer; }
 /* 暂存发言的编辑/删除操作：默认隐藏，hover 整行时淡入（不依赖 Tailwind group-hover 变体） */
 .msg-row .msg-actions { opacity: 0; pointer-events: none; transition: opacity 0.12s ease; }
 .msg-row:hover .msg-actions { opacity: 1; pointer-events: auto; }
+/* 正在朗读 / 准备朗读的那条：按钮常显，随时能停 */
+.msg-row .msg-actions:has([data-speech-active]) { opacity: 1; pointer-events: auto; }
 
 /* 消息时间戳：常驻挂一个现实世界的 10:39，会把 1920 年代的雾港硬生生拽出戏。信息本身仍有用
    （回看某事发生在几点），所以留着，只在 hover 该条消息时浮现——与上面的编辑/删除同一机制。 */

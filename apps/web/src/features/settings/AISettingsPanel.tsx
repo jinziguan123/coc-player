@@ -18,6 +18,7 @@ import { ModelRoles, RoleBadge } from './ModelRoles'
 import { ProfileRow } from './ProfileRow'
 import { Copy, PlugZap, SquarePen, Trash2 } from 'lucide-react'
 import { ImageProfilePanel } from './ImageProfilePanel'
+import { SpeechProfilePanel } from './SpeechProfilePanel'
 
 interface AIProfile {
   id: string
@@ -87,6 +88,7 @@ export function AISettingsPanel({ onTestSuccess }: { onTestSuccess?: () => void 
   const [tab, setTab] = useState('chat')
   /** 页签行那个「新增配置」要能指使生图面板开新建表单。计数一变就是「现在开」。 */
   const [imageCreateAt, setImageCreateAt] = useState(0)
+  const [speechCreateAt, setSpeechCreateAt] = useState(0)
   const [saving, setSaving] = useState(false)
   const [testingId, setTestingId] = useState<string | null>(null)
 
@@ -292,13 +294,20 @@ export function AISettingsPanel({ onTestSuccess }: { onTestSuccess?: () => void 
             <TabsTrigger value="image" className="!flex-none !text-[length:var(--text-sm)] px-5">
               生图模型
             </TabsTrigger>
+            <TabsTrigger value="speech" className="!flex-none !text-[length:var(--text-sm)] px-5">
+              朗读
+            </TabsTrigger>
           </TabsList>
           <button
             className="btn-primary !px-3 !py-1.5 !text-[length:var(--text-xs)]"
             style={{ flexShrink: 0 }}
             // 按钮在页签那一行，就得跟着页签走——否则站在「生图模型」页点它，
             // 冒出来的是新建对话配置的表单。
-            onClick={() => (tab === 'chat' ? startCreate() : setImageCreateAt((n) => n + 1))}
+            onClick={() => {
+              if (tab === 'chat') startCreate()
+              else if (tab === 'image') setImageCreateAt((n) => n + 1)
+              else setSpeechCreateAt((n) => n + 1)
+            }}
             disabled={editingId !== null}
           >
             新增配置
@@ -617,6 +626,10 @@ export function AISettingsPanel({ onTestSuccess }: { onTestSuccess?: () => void 
 
         <TabsContent value="image" className="!p-0">
           <ImageProfilePanel openCreateAt={imageCreateAt} />
+        </TabsContent>
+
+        <TabsContent value="speech" className="!p-0">
+          <SpeechProfilePanel openCreateAt={speechCreateAt} />
         </TabsContent>
       </Tabs>
     </div>

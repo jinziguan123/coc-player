@@ -19,6 +19,7 @@ from app.api.net import router as net_router
 from app.api.onboarding import router as onboarding_router
 from app.api.rulebooks import router as rulebooks_router
 from app.api.sessions import router as sessions_router
+from app.api.tts import router as tts_router
 
 api_router = APIRouter()
 api_router.include_router(images_router)
@@ -40,3 +41,4 @@ api_router.include_router(model_source_router)
 api_router.include_router(tasks_router)
 api_router.include_router(rulebooks_router)
 api_router.include_router(net_router)
+api_router.include_router(tts_router)

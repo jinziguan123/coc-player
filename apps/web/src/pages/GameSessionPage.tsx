@@ -35,6 +35,10 @@ import { useSessionStore, type ChatMessage } from '../stores/sessionStore'
 import { CharacterPanel } from '../components/character/CharacterPanel'
 import { PartyRoster } from '../components/game/PartyRoster'
 import { SeatIcon, type SeatKind } from '../components/game/SeatIcon'
+import { SpeakButton } from '../components/game/SpeakButton'
+import { AutoSpeakControl } from '../components/game/AutoSpeakControl'
+import { useAutoSpeakNewMessages } from '@/features/game-session/useAutoSpeakNewMessages'
+import { speakableText, stopSpeech } from '@/features/game-session/speech'
 import { DiceRoller, type DiceRollerHandle, type DiceSpec } from '../components/game/DiceRoller'
 import { diceSpecsOf } from '../components/game/diceNotation'
 import { CheckRequestCard } from '../components/game/CheckRequestCard'
@@ -417,6 +421,7 @@ export function GameSessionPage() {
     return fresh
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages])
+  useAutoSpeakNewMessages(currentSession?.id, messages, enterIds)
   // 提交后：把本轮所有 id 并入「已渲染」，并标记首屏已完成。只在 effect 里写 ref → StrictMode 安全。
   useEffect(() => {
     for (const m of messages) if (m.id) renderedIds.current.add(m.id)
@@ -508,6 +513,8 @@ export function GameSessionPage() {
   const { sceneBackdrop, battleMap, sandboxBackdropUrl } = useSceneVisuals({
     messages, locations, mapBackdrop, clear: vnOn,
   })
+  // 离开对局（或切到别的存档）就停止朗读，别让上一局的旁白接着念
+  useEffect(() => () => stopSpeech(), [currentSession?.id])
   const bgm = useSessionBgm({ combat, chase, locations, ended: currentSession?.status === 'ended' })  // 背景音乐
   // 氛围底真的铺上了才给正文加护读底：没图（未配生图 / 还在生成）时保持原有的透明观感。
   useEffect(() => {
@@ -1490,6 +1497,7 @@ export function GameSessionPage() {
           <div className="game-topbar-tools ml-auto flex flex-wrap items-center justify-end gap-2">
             <ContextUsageBadge sessionId={currentSession.id} refreshKey={messages.length} paused={streaming} />
             <BgmControl bgm={bgm} />
+            <AutoSpeakControl />
             <button
               onClick={() => setShowSearch((v) => !v)}
               data-tour="search"
@@ -1878,8 +1886,10 @@ export function GameSessionPage() {
             return (
               <div key={msg.id || `s${msg.sequence_num ?? ''}`} data-mid={msg.id || undefined} className="msg-row relative">
                 {renderOne(msg)}
-                {canEditMsg(msg) && (
+                {(canEditMsg(msg) || speakableText(msg) !== null) && (
                   <div className="msg-actions absolute top-1 right-1 flex gap-1">
+                    <SpeakButton sessionId={currentSession.id} msg={msg} />
+                    {canEditMsg(msg) && (<>
                     <button
                       onClick={() => { setEditingId(msg.id!); setEditText(msg.content) }}
                       title="编辑这条暂存发言"
@@ -1896,6 +1906,7 @@ export function GameSessionPage() {
                     >
                       <Trash2 size={12} />
                     </button>
+                    </>)}
                   </div>
                 )}
               </div>

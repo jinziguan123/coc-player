@@ -102,6 +102,27 @@ class ImageProfile(BaseModel):
     comfyui_workflow: str = ""
 
 
+class SpeechProfile(BaseModel):
+    """朗读（TTS）配置：与文本、生图配置并列，独立增删改与激活。
+
+    一条都不激活 = 不走服务端合成，前端退回浏览器自带朗读（Web Speech API，零配置零费用）。
+    后端：
+    - ``deepseek``：DeepSeek 的 ``POST /v1/tools/tts``（音色 stella/tide，无语速/模型参数）；
+    - ``openai``：OpenAI 兼容的 ``POST {base}/audio/speech``——OpenAI 本家、各家中转与
+      Kokoro-FastAPI / openedai-speech 等本机开源 TTS 都认这个形状，一个后端覆盖一大片。
+    """
+
+    id: str = ""
+    name: str = ""
+    backend: str = "deepseek"   # "deepseek" | "openai"
+    is_active: bool = False
+    base_url: str = ""          # 空 = 该后端的官方地址
+    api_key: str = ""
+    model: str = ""             # 仅 openai 后端（tts-1 / gpt-4o-mini-tts / kokoro…）
+    voice: str = ""             # 空 = 该后端默认音色
+    speed: float = 1.0          # 仅 openai 后端；DeepSeek 不支持语速
+
+
 # ---------- 上下文窗口解析 ----------
 
 # 常见模型的上下文窗口（token）——用于用户没显式配 context_window 时的启发式回落。
@@ -264,6 +285,16 @@ def _save_image_profiles(profiles: list[ImageProfile]) -> None:
     _save_raw(data)
 
 
+def _load_speech_profiles() -> list[SpeechProfile]:
+    return [SpeechProfile(**p) for p in _load_raw().get("speech_profiles", [])]
+
+
+def _save_speech_profiles(profiles: list[SpeechProfile]) -> None:
+    data = _load_raw()
+    data["speech_profiles"] = [p.model_dump() for p in profiles]
+    _save_raw(data)
+
+
 # ---------- 公开选取函数（供 get_llm / 上下文预算 / 生图调用） ----------
 
 def load_active_profile() -> AIProfile | None:
@@ -298,6 +329,14 @@ def load_vision_profile() -> AIProfile | None:
 def load_active_image_profile() -> ImageProfile | None:
     """返回激活的生图配置；没有则 None（=本机不出图，配图静默跳过）。"""
     for p in _load_image_profiles():
+        if p.is_active:
+            return p
+    return None
+
+
+def load_active_speech_profile() -> SpeechProfile | None:
+    """返回激活的朗读配置；没有则 None（=前端用浏览器自带朗读）。"""
+    for p in _load_speech_profiles():
         if p.is_active:
             return p
     return None

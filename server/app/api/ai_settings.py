@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from app.ai import profile_store
 from app.ai.provider import clean_headers
-from app.ai.profile_store import AIProfile, ImageProfile
+from app.ai.profile_store import AIProfile, ImageProfile, SpeechProfile
 from app.api.deps import require_local_client
 from app.services import ai_quota
 
@@ -48,6 +48,30 @@ class ImageProfileUpdate(BaseModel):
     api_key: str | None = None
     comfyui_base_url: str | None = None
     comfyui_workflow: str | None = None
+
+
+class SpeechProfileCreate(BaseModel):
+    name: str
+    backend: str = "deepseek"
+    base_url: str = ""
+    api_key: str = ""
+    model: str = ""
+    voice: str = ""
+    speed: float = 1.0
+
+
+class SpeechProfileUpdate(BaseModel):
+    name: str | None = None
+    backend: str | None = None
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+    voice: str | None = None
+    speed: float | None = None
+
+
+def _speech_backend(value: str) -> str:
+    return "openai" if value == "openai" else "deepseek"
 
 
 class AIProfileCreate(BaseModel):
@@ -576,6 +600,114 @@ async def test_image_profile(profile_id: str):
     except Exception as e:
         return TestResult(success=False, message=str(e),
                           latency_ms=int((time.time() - start) * 1000))
+
+
+# ── 朗读配置（与文本、生图配置并列的一套 CRUD） ─────────────────────────────
+
+@router.get("/ai/speech-profiles", response_model=list[SpeechProfile])
+def list_speech_profiles():
+    profiles = profile_store._load_speech_profiles()
+    for p in profiles:
+        p.api_key = _mask_key(p.api_key)
+    return profiles
+
+
+@router.post("/ai/speech-profiles", response_model=SpeechProfile)
+def create_speech_profile(body: SpeechProfileCreate):
+    profiles = profile_store._load_speech_profiles()
+    created = SpeechProfile(
+        id=str(uuid.uuid4()),
+        name=body.name,
+        backend=_speech_backend(body.backend),
+        base_url=body.base_url,
+        api_key=body.api_key,
+        model=body.model,
+        voice=body.voice,
+        speed=body.speed,
+        is_active=len(profiles) == 0,   # 第一个朗读配置自动激活
+    )
+    profiles.append(created)
+    profile_store._save_speech_profiles(profiles)
+    created.api_key = _mask_key(created.api_key)
+    return created
+
+
+@router.put("/ai/speech-profiles/{profile_id}", response_model=SpeechProfile)
+def update_speech_profile(profile_id: str, body: SpeechProfileUpdate):
+    profiles = profile_store._load_speech_profiles()
+    target = next((p for p in profiles if p.id == profile_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="朗读配置不存在")
+    fields = body.model_dump(exclude_unset=True, exclude_none=True)
+    if "backend" in fields:
+        fields["backend"] = _speech_backend(fields["backend"])
+    # 含掩码字符 = 前端没改过这个框，保留旧值（与文本配置同一约定）
+    if "****" in fields.get("api_key", ""):
+        fields.pop("api_key")
+    for k, v in fields.items():
+        setattr(target, k, v)
+    profile_store._save_speech_profiles(profiles)
+    target.api_key = _mask_key(target.api_key)
+    return target
+
+
+@router.delete("/ai/speech-profiles/{profile_id}")
+def delete_speech_profile(profile_id: str):
+    profiles = profile_store._load_speech_profiles()
+    remaining = [p for p in profiles if p.id != profile_id]
+    if len(remaining) == len(profiles):
+        raise HTTPException(status_code=404, detail="朗读配置不存在")
+    # 一条不剩 = 用浏览器自带朗读（合法状态）
+    if remaining and not any(p.is_active for p in remaining):
+        remaining[0].is_active = True
+    profile_store._save_speech_profiles(remaining)
+    return {"status": "ok"}
+
+
+@router.post("/ai/speech-profiles/{profile_id}/activate")
+def activate_speech_profile(profile_id: str):
+    profiles = profile_store._load_speech_profiles()
+    if not any(p.id == profile_id for p in profiles):
+        raise HTTPException(status_code=404, detail="朗读配置不存在")
+    for p in profiles:
+        p.is_active = p.id == profile_id
+    profile_store._save_speech_profiles(profiles)
+    return {"status": "ok"}
+
+
+@router.post("/ai/speech-profiles/deactivate")
+def deactivate_speech_profiles():
+    """全部停用 = 改用浏览器自带朗读（不删配置，随时切回来）。"""
+    profiles = profile_store._load_speech_profiles()
+    for p in profiles:
+        p.is_active = False
+    profile_store._save_speech_profiles(profiles)
+    return {"status": "ok"}
+
+
+@router.get("/ai/speech-profiles/{profile_id}/key")
+def reveal_speech_profile_key(profile_id: str):
+    for p in profile_store._load_speech_profiles():
+        if p.id == profile_id:
+            return {"api_key": p.api_key}
+    raise HTTPException(status_code=404, detail="朗读配置不存在")
+
+
+@router.post("/ai/speech-profiles/{profile_id}/test", response_model=TestResult)
+async def test_speech_profile(profile_id: str):
+    """真合成一句短话——走运行时同一条装配路径，「测试通过」即跑团时读得出来。"""
+    from app.ai.tts import SpeechError, speech_synthesizer_from_profile
+
+    target = next((p for p in profile_store._load_speech_profiles() if p.id == profile_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="朗读配置不存在")
+    start = time.time()
+    try:
+        audio = await speech_synthesizer_from_profile(target).synthesize("调查员们，夜色已深。")
+    except SpeechError as e:
+        return TestResult(success=False, message=str(e), latency_ms=int((time.time() - start) * 1000))
+    ms = int((time.time() - start) * 1000)
+    return TestResult(success=True, message=f"朗读成功（{len(audio.data) // 1024}KB）", latency_ms=ms)
 
 
 #: 连接测试的输出预算。16 太小：思考型模型（Gemini、DeepSeek 开着思考时）光思考就把它花完，

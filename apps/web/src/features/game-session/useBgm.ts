@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { api, getServerUrl } from '@/api/client'
 
 import { deriveBgmMood, pickTrack, tracksForMood } from './bgm'
+import { useSpeaking } from './speech'
 
 const ENABLED_KEY = 'trpg_bgm_enabled'
 const VOLUME_KEY = 'trpg_bgm_volume'
@@ -24,6 +25,9 @@ const DEFAULT_VOLUME = 0.4
 const FADE_OUT_MS = 1500
 const FADE_IN_MS = 2000
 const FADE_STEP_MS = 50
+// 朗读时配乐让路：压到原音量的这个比例，读完再回来。淡得快一点，免得头一句被盖住。
+const DUCK_RATIO = 0.25
+const DUCK_FADE_MS = 400
 
 function readEnabled(): boolean {
   try { return localStorage.getItem(ENABLED_KEY) !== '0' } catch { return true }
@@ -80,8 +84,10 @@ function useBgm(mood: string | null): BgmState {
   const outgoingRef = useRef(new Set<HTMLAudioElement>())   // 正在淡出的旧曲（卸载时一并掐掉）
   // 每次换曲 / 停止都 +1：淡出期间氛围又变了，等出来的那个「起播」就作废，只认最新一次
   const genRef = useRef(0)
-  const volumeRef = useRef(volume)
-  volumeRef.current = volume
+  const speaking = useSpeaking()
+  const effectiveVolume = speaking ? volume * DUCK_RATIO : volume
+  const volumeRef = useRef(effectiveVolume)
+  volumeRef.current = effectiveVolume
 
   useEffect(() => {
     let stale = false
@@ -163,8 +169,8 @@ function useBgm(mood: string | null): BgmState {
     const cur = currentRef.current
     if (!cur || cur.audio.paused) return
     cur.cancelFade?.()
-    cur.audio.volume = volume
-  }, [volume])
+    cur.cancelFade = fadeTo(cur.audio, effectiveVolume, DUCK_FADE_MS)
+  }, [effectiveVolume])
 
   // 自动播放被拦：等玩家第一次点/按键，再把当前这首拉起来
   useEffect(() => {
