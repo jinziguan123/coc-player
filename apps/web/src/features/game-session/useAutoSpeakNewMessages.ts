@@ -6,6 +6,7 @@ import { useEffect, useRef } from 'react'
 
 import type { ChatMessage } from '@/stores/sessionStore'
 
+import { alreadyReadLive } from './liveSpeech'
 import { enqueueSpeech, shouldAutoSpeak, speakableText, useAutoSpeak } from './speech'
 
 /** 开着自动朗读时，把本轮新到达的旁白 / NPC 台词按到达顺序排进朗读队列。 */
@@ -23,7 +24,10 @@ export function useAutoSpeakNewMessages(
       if (!m.id || !freshIds.has(m.id) || queued.current.has(m.id)) continue
       if (!shouldAutoSpeak(m)) continue
       queued.current.add(m.id)
-      enqueueSpeech(sessionId, m.id, speakableText(m) ?? '')
+      const text = speakableText(m) ?? ''
+      // 生成过程中已经边写边读过（见 liveSpeech）：落库后的正式消息不再读第二遍
+      if (alreadyReadLive(text)) continue
+      enqueueSpeech(sessionId, m.id, text)
     }
   }, [on, sessionId, messages, freshIds])
 }

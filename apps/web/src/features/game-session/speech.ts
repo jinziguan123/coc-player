@@ -32,7 +32,15 @@ let audio: HTMLAudioElement | null = null
 // 每次开始/停止 +1：等后端期间玩家又点了别的，晚到的结果作废
 let gen = 0
 // 待读队列（自动朗读用）。手动点 / 停止都会清空它。
-interface QueueItem { sessionId: string; eventId: string; text: string }
+// live：生成过程中切出来的段（还没落库、没有事件 id），走按段朗读接口
+interface QueueItem {
+  sessionId: string
+  eventId: string
+  text: string
+  live?: boolean
+  /** 排队时已经让后端开始合成：轮到它时直接用这次的结果，不再请求一遍 */
+  prefetched?: Promise<string | null>
+}
 let queue: QueueItem[] = []
 // 同一种失败原因只提示一次，免得每点一条都弹同样的话
 const warned = new Set<string>()
@@ -169,9 +177,13 @@ function speakInBrowser(id: string, text: string, myGen: number) {
 /** 向后端要这条的音频 URL；没配朗读或失败时返回 null（调用方改用浏览器朗读）。 */
 async function fetchAudioUrl(item: QueueItem, quiet = false): Promise<string | null> {
   try {
-    const res = await api.post<{ mode: 'server' | 'browser'; url?: string }>(
-      `/sessions/${item.sessionId}/events/${item.eventId}/tts`,
-    )
+    const res = item.live
+      ? await api.post<{ mode: 'server' | 'browser'; url?: string }>(
+        `/sessions/${item.sessionId}/tts/live`, { text: item.text },
+      )
+      : await api.post<{ mode: 'server' | 'browser'; url?: string }>(
+        `/sessions/${item.sessionId}/events/${item.eventId}/tts`,
+      )
     return res.mode === 'server' && res.url ? res.url : null
   } catch (e) {
     const reason = e instanceof Error ? e.message : '朗读服务出错'
@@ -188,7 +200,7 @@ async function play(item: QueueItem) {
   const myGen = gen
   const { eventId, text } = item
   set({ loadingId: eventId, playingId: null })
-  const url = await fetchAudioUrl(item)
+  const url = await (item.prefetched ?? fetchAudioUrl(item))
   if (gen !== myGen) return
   if (!url) {
     speakInBrowser(eventId, text, myGen)
@@ -248,12 +260,24 @@ export async function toggleSpeech(sessionId: string, eventId: string, fallbackT
  * 这一条（合成结果按内容缓存，轮到它时直接就有）。
  */
 export function enqueueSpeech(sessionId: string, eventId: string, text: string) {
-  const item = { sessionId, eventId, text }
+  enqueue({ sessionId, eventId, text })
+}
+
+let liveSeq = 0
+
+/** 生成过程中切出来的一段旁白 / 台词（见 liveSpeech.ts）。 */
+export function enqueueLiveSpeech(sessionId: string, text: string) {
+  liveSeq += 1
+  enqueue({ sessionId, eventId: `live-${liveSeq}`, text, live: true })
+}
+
+function enqueue(item: QueueItem) {
+  const { eventId } = item
   if (state.loadingId === null && state.playingId === null) {
     void play(item)
     return
   }
   if (queue.some((q) => q.eventId === eventId) || state.playingId === eventId) return
+  item.prefetched = fetchAudioUrl(item, true)
   queue.push(item)
-  void fetchAudioUrl(item, true)
 }

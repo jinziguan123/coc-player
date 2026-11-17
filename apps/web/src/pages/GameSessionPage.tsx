@@ -38,6 +38,7 @@ import { SeatIcon, type SeatKind } from '../components/game/SeatIcon'
 import { SpeakButton } from '../components/game/SpeakButton'
 import { AutoSpeakControl } from '../components/game/AutoSpeakControl'
 import { useAutoSpeakNewMessages } from '@/features/game-session/useAutoSpeakNewMessages'
+import { onLiveSpeechChunk } from '@/features/game-session/liveSpeech'
 import { speakableText, stopSpeech } from '@/features/game-session/speech'
 import { DiceRoller, type DiceRollerHandle, type DiceSpec } from '../components/game/DiceRoller'
 import { diceSpecsOf } from '../components/game/diceNotation'
@@ -869,13 +870,14 @@ export function GameSessionPage() {
     // 比长连接上的推送先到（联机走隧道时尤其明显）。那时整批历史已经把
     // maxSeqSeen 抬过了这颗骰子，它就被误判成「历史事件」，动画被跳过、直接出结果。
     if (chunk.id) liveArrivedIds.current.add(chunk.id)
+    onLiveSpeechChunk(sessionId, chunk)   // 自动朗读：边生成边切段朗读
     if (categoryOf(t) === 'log') {
       onSpoke(chunk.actor_name)   // 说出口了，就不再「正在输入」
       handleLogChunk(chunk, t as LogEventType)
       return
     }
     handleNonLogChunk(chunk, t as NonLogEventType)
-  }, [handleLogChunk, handleNonLogChunk, onSpoke])
+  }, [handleLogChunk, handleNonLogChunk, onSpoke, sessionId])
 
 
   useEffect(() => {

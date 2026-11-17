@@ -332,3 +332,47 @@ async def _collect(it):
 
 def test_audio_name_is_whitelisted():
     assert TestClient(app).get("/api/tts/..%2Fai_settings.json").status_code == 404
+
+
+# ── 生成中的实时朗读 ─────────────────────────────────────────────────
+
+@pytest.fixture
+def live_room(env):
+    from app.services.event_protocol import make_chunk
+    from app.services.room_hub import room_hub
+
+    sid = env["s"]
+    room_hub.begin_generation(sid)
+    room_hub.broadcast(sid, make_chunk("narration", "殿前的石阶**踩上去**有点松。"))
+    room_hub.broadcast(sid, make_chunk("narration", "台阶顶上的门合着。\n\n"))
+    room_hub.broadcast(sid, make_chunk("npc_dialogue", "快走", actor_name="管家"))
+    yield sid
+    room_hub.end_generation(sid)
+    room_hub._last_generation.pop(sid, None)
+
+
+def test_live_segment_must_come_from_current_generation(env, live_room, active_speech):
+    c = _guest()
+    url = f"/api/sessions/{live_room}/tts/live"
+    ok = c.post(url, json={"text": "殿前的石阶踩上去有点松。台阶顶上的门合着。"})
+    assert ok.status_code == 200 and ok.json()["mode"] == "server"
+    assert c.post(url, json={"text": "管家：快走"}).status_code == 200
+    # 不是这次生成播出去的字：拒绝，房主的额度不能被当通用 TTS 用
+    assert c.post(url, json={"text": "随便一段别的话"}).status_code == 404
+    assert active_speech.texts == ["殿前的石阶踩上去有点松。台阶顶上的门合着。", "管家：快走"]
+
+
+def test_live_segment_still_valid_right_after_generation_ends(env, live_room, active_speech):
+    """最后一段常在 done 之后才发来：生成刚结束时仍要认。"""
+    from app.services.room_hub import room_hub
+
+    room_hub.end_generation(live_room)
+    r = _guest().post(f"/api/sessions/{live_room}/tts/live", json={"text": "台阶顶上的门合着。"})
+    assert r.status_code == 200
+
+
+def test_live_segment_requires_room_membership(env, live_room, active_speech):
+    c = TestClient(app, client=("192.168.1.60", 5555))
+    c.headers["X-Player-Token"] = "stranger"
+    r = c.post(f"/api/sessions/{live_room}/tts/live", json={"text": "台阶顶上的门合着。"})
+    assert r.status_code == 403

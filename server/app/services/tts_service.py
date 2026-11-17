@@ -37,6 +37,7 @@ from app.ai.tts import (
 from app.config import settings
 from app.models.event_log import EventLog
 from app.services.event_store import is_kp_only_event
+from app.services.room_hub import room_hub
 
 logger = logging.getLogger(__name__)
 
@@ -160,17 +161,11 @@ async def _start_job(synth: SpeechSynthesizer, text: str, name: str) -> None:
 _starting: dict[str, asyncio.Future] = {}
 
 
-async def synthesize_event(
-    db: Session, session_id: str, event_id: str, *, keeper_view: bool,
-) -> str:
-    """确保这条消息的音频「已缓存或正在合成」，返回音频文件名（``{sha256}.{ext}``）。
-
-    抛 NotConfigured / NotSpeakable / SpeechError。
-    """
+async def _ensure_audio(text: str) -> str:
+    """确保这段文字的音频「已缓存或正在合成」，返回音频文件名（``{sha256}.{ext}``）。"""
     profile = profile_store.load_active_speech_profile()
     if profile is None:
         raise NotConfigured()
-    text = speakable_text(db, session_id, event_id, keeper_view=keeper_view)
     if billed_chars(text) > MAX_BILLED_CHARS:
         raise SpeechError("这条消息太长，超出单次朗读上限")
 
@@ -195,3 +190,58 @@ async def synthesize_event(
         raise
     finally:
         _starting.pop(name, None)
+
+
+async def synthesize_event(
+    db: Session, session_id: str, event_id: str, *, keeper_view: bool,
+) -> str:
+    """按已落库的消息朗读。抛 NotConfigured / NotSpeakable / SpeechError。"""
+    if profile_store.load_active_speech_profile() is None:
+        raise NotConfigured()
+    text = speakable_text(db, session_id, event_id, keeper_view=keeper_view)
+    return await _ensure_audio(text)
+
+
+# ── 生成中的实时朗读 ────────────────────────────────────────────
+
+#: 实时朗读单段上限（字）。前端按句 / 段切，正常一段一两百字；给足余量但挡住整篇灌入。
+MAX_LIVE_SEGMENT_CHARS = 1500
+
+_NON_WORD_RE = re.compile(r"[\W_]+")
+
+
+def _norm(text: str) -> str:
+    """只留字与数字：前后端各自去 Markdown / 指令标签的细节不必逐字对齐。"""
+    return _NON_WORD_RE.sub("", text or "")
+
+
+def _generation_text(chunks: list) -> str:
+    """把这次生成广播出去的旁白增量与台词按顺序拼起来（规范化后），供核对实时段落。"""
+    parts: list[str] = []
+    for ch in chunks:
+        t = getattr(ch, "type", "")
+        if t == "narration":
+            parts.append(ch.content or "")
+        elif t in ("dialogue", "npc_dialogue", "narration_full"):
+            parts.append(f"{ch.actor_name or ''}{ch.content or ''}")
+    return _norm(plain_text("".join(parts)))
+
+
+async def synthesize_live(session_id: str, text: str) -> str:
+    """生成过程中按段朗读。
+
+    **为什么这里收文字、却仍不是通用 TTS 代理**：这段字必须是本房间当前（或刚结束的）
+    这次生成**已经广播出去**的内容——房间里的人本来就都看得到，读它不泄露任何东西；
+    拿别的字来请求一律拒绝，房主的额度只花在这局的叙事上。
+    """
+    if profile_store.load_active_speech_profile() is None:
+        raise NotConfigured()
+    clean = plain_text(text or "")
+    if not clean:
+        raise NotSpeakable("没有可朗读的文字")
+    if len(clean) > MAX_LIVE_SEGMENT_CHARS:
+        raise NotSpeakable("这一段太长了")
+    needle = _norm(clean)
+    if not needle or needle not in _generation_text(room_hub.generation_chunks(session_id)):
+        raise NotSpeakable("这段文字不在本局当前的叙事里")
+    return await _ensure_audio(clean)

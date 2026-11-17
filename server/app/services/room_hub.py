@@ -45,6 +45,9 @@ class RoomHub:
     def __init__(self) -> None:
         self._subs: dict[str, list[asyncio.Queue]] = defaultdict(list)
         self._inflight: dict[str, list[str]] = {}
+        # 上一次生成广播过的 chunk：生成结束后仍保留到下一次开始。实时朗读按段请求合成时
+        # 要核对「这段字确实是刚播出去的」，而最后一段往往在 done 之后才发来。
+        self._last_generation: dict[str, list] = {}
         # 在线状态：room → {token: 该 token 的活跃 /live 连接数}
         self._presence: dict[str, dict[str, int]] = defaultdict(dict)
         # token → 它的所有活跃队列（跨房间）。吊销一个客户端时要能立刻掐掉它的 SSE，
@@ -169,6 +172,7 @@ class RoomHub:
         for q in queues:
             self._terminate(q)
         self._inflight.pop(room_id, None)
+        self._last_generation.pop(room_id, None)
         return len(queues)
 
     @staticmethod
@@ -192,7 +196,14 @@ class RoomHub:
         self._inflight[room_id] = []
 
     def end_generation(self, room_id: str) -> None:
-        self._inflight.pop(room_id, None)
+        done = self._inflight.pop(room_id, None)
+        if done is not None:
+            self._last_generation[room_id] = done
+
+    def generation_chunks(self, room_id: str) -> list:
+        """当前（进行中）或上一次生成已广播的 chunk。"""
+        cur = self._inflight.get(room_id)
+        return list(cur) if cur is not None else list(self._last_generation.get(room_id, []))
 
     def member_count(self, room_id: str) -> int:
         return len(self._subs.get(room_id, []))
