@@ -94,15 +94,17 @@ class NpcRuntime:
 
         target/verb 给定时，把 NPC 的物理动作也记进对象账本；纯对话留空，不污染状态。
         """
+        ws_before = dict(self.game_session.world_state or {})
         canonical = ""
+        precondition_ok = True
         if target and verb:
             canonical = object_registry.resolve(self.module, self.game_session, target)
-            if not intent_ledger.allows(self.game_session.world_state or {}, canonical, verb):
+            if not intent_ledger.allows(ws_before, canonical, verb):
                 logger.info(
-                    "NPC 意图前置不满足：npc=%s target=%s verb=%s，仅生成台词、不落状态",
+                    "NPC 意图前置不满足：npc=%s target=%s verb=%s，仅生成台词、不落对象状态",
                     npc_id, canonical, verb,
                 )
-                # 说到做到：前置不成立时动作不入对象账本，也不作为世界意图记录。
+                precondition_ok = False
                 canonical, verb = "", ""
         shown_name, line = await self.generate(npc_id, trigger)
         event = session_service.add_event(
@@ -133,8 +135,11 @@ class NpcRuntime:
         world_intent.record(
             self.db, self.session_id,
             world_intent.from_npc(
-                actor_id=npc_id, actor_name=shown_name, target=canonical,
-                verb=verb, content=line, observes_seq=event.sequence_num,
+                actor_id=npc_id, actor_name=shown_name,
+                target=canonical,
+                verb=verb,
+                content=line, observes_seq=event.sequence_num,
+                world_state=ws_before, precondition_ok=precondition_ok,
             ),
         )
         return chunks, line

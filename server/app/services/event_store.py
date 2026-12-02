@@ -22,6 +22,15 @@ def is_kp_only_event(ev: EventLog) -> bool:
     return KP_ONLY_SENTINEL in (ev.visibility or [])
 
 
+def current_turn_events(events: list) -> list:
+    """本回合事件 = 上一段 KP 旁白之后的所有事件（玩家行动 + 本轮队友行动）。"""
+    last_narr = -1
+    for i, e in enumerate(events):
+        if getattr(e, "event_type", None) == "narration":
+            last_narr = i
+    return events[last_narr + 1:]
+
+
 def get_session_events(
     db: Session, session_id: str, limit: int = 0, offset: int = 0
 ) -> list[EventLog]:

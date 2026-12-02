@@ -67,13 +67,7 @@ def _scene_name(module: Module, scene_id: str) -> str:
             return s.get("name") or s.get("title") or scene_id
     return scene_id
 
-def _current_turn_events(events: list) -> list:
-    """本回合事件 = 上一段 KP 旁白之后的所有事件（玩家行动 + 本轮队友行动）。"""
-    last_narr = -1
-    for i, e in enumerate(events):
-        if getattr(e, "event_type", None) == "narration":
-            last_narr = i
-    return events[last_narr + 1:]
+from app.services.event_store import current_turn_events as _current_turn_events
 
 
 def guard_turn_events(

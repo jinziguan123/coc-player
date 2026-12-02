@@ -157,10 +157,12 @@ async def lifespan(_app: FastAPI):
     watchdog = loop_watchdog.start(asyncio.get_running_loop())
     yield
     watchdog.set()
-    # 模组文件抽取的子进程池：随服务一起收掉，不留孤儿进程与泄漏的信号量
+    # 模组文件抽取的子进程池与共享 LLM HTTP 客户端：随服务一起收掉，不留孤儿进程与未关连接池
+    from app.ai.provider import close_shared_http_clients
     from app.services import module_extract, rulebook_jobs
     module_extract.shutdown()
     rulebook_jobs.shutdown()
+    await close_shared_http_clients()
 
 
 app = FastAPI(title="CoC Player", version="0.1.0", lifespan=lifespan)

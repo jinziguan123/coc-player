@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import logging
@@ -9,10 +10,10 @@ import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app import agent_settings
-from app.ai import call_budget, profile_store, turn_planner
+from app.ai import call_budget, profile_store, turn_planner, usage_tracker
 from app.ai import tools as kp_tools
 from app.ai.agents.kp_agent import _CHECK_TURN_TEMPERATURE
 from app.ai.prompts.kp_system import (
@@ -21,7 +22,7 @@ from app.ai.prompts.kp_system import (
     KP_RECALL_CONTINUATION_PROMPT,
     KP_RULE_CONTINUATION_PROMPT,
 )
-from app.ai.provider import ToolCall
+from app.ai.provider import THINKING_BLOCKS_KEY, ToolCall
 from app.models.character import Character
 from app.models.module import Module
 from app.models.session import GameSession
@@ -124,11 +125,53 @@ def _is_deferred_card(chunk) -> bool:
     return ((getattr(chunk, "metadata", None) or {}).get("kind")) in _DEFERRED_CARD_KINDS
 
 
+def _can_offload_readonly_query(db: Session) -> bool:
+    """判断当前 DB 会话是否适合在线程池用独立只读连接并行跑向量/精排检索。
+
+    内存 SQLite（:memory:）或当前会话尚有未提交脏写入时，留在主线程共享连接执行，
+    避免跨线程看不到事务内写入或触发内存库隔离。
+    """
+    try:
+        bind = db.get_bind()
+        url = getattr(bind, "url", None)
+        database = getattr(url, "database", None) if url is not None else None
+        if not database or database == ":memory:":
+            return False
+        if db.new or db.dirty or db.deleted:
+            return False
+        return True
+    except Exception:
+        return False
+
+
+async def _run_readonly_db(db: Session, fn: Callable[[Session], object]):
+    """在独立只读会话中将同步重活（向量检索 / ONNX 精排）卸载到工作线程，不卡事件循环。"""
+    if not _can_offload_readonly_query(db):
+        return fn(db)
+    factory = sessionmaker(bind=db.get_bind())
+
+    def _work():
+        with factory() as rdb:
+            return fn(rdb)
+
+    return await asyncio.to_thread(_work)
+
+
 def _rule_lookup_passages(
     db: Session, query: str, rule_system: str, game_session: GameSession | None = None,
 ) -> str:
     """检索规则书原文并拼成回灌片段；检索不到给降级文案（fail-open）。"""
     hits = rulebook_service.retrieve(db, query, rule_system, k=3)
+    _record_rag(db, game_session, kind="rule", mode="active", query=query, hits=hits)
+    if hits:
+        return "\n\n".join(f"[第 {h['page']} 页] {h['text']}" for h in hits)
+    return "（未在规则书中找到直接匹配的内容，请依据《裁定手册》与你的经验处理。）"
+
+
+async def _rule_lookup_passages_async(
+    db: Session, query: str, rule_system: str, game_session: GameSession | None = None,
+) -> str:
+    hits = await _run_readonly_db(db, lambda rdb: rulebook_service.retrieve(rdb, query, rule_system, k=3))
     _record_rag(db, game_session, kind="rule", mode="active", query=query, hits=hits)
     if hits:
         return "\n\n".join(f"[第 {h['page']} 页] {h['text']}" for h in hits)
@@ -152,6 +195,20 @@ def _recall_history_passages(
     return event_recall.format_recall(hits)
 
 
+async def _recall_history_passages_async(
+    db: Session, session_id: str, game_session: GameSession, query: str,
+) -> str:
+    cursor = (game_session.world_state or {}).get("story_summary_seq") or 0
+    scene_id = game_session.current_scene_id
+    hits = await _run_readonly_db(
+        db,
+        lambda rdb: event_recall.recall(
+            rdb, session_id, query, k=3, scene_id=scene_id, before_seq=cursor or None,
+        ),
+    )
+    return event_recall.format_recall(hits)
+
+
 def _module_lookup_passages(
     db: Session, module: Module, game_session: GameSession, query: str,
 ) -> str:
@@ -160,6 +217,29 @@ def _module_lookup_passages(
         # KP 主动查阅：需要原文确切细节，开启了精排就用（多等几秒换更准的段落）
         hits = module_rag_service.retrieve(
             db, module.id, query, k=3, scene_id=game_session.current_scene_id, rerank=True,
+        )
+    except Exception:  # noqa: BLE001 — 检索失败降级为无命中
+        logger.exception("模组原文检索失败（已降级）：module=%s", module.id)
+        hits = []
+    _record_rag(db, game_session, kind="module", mode="active", query=query, hits=hits)
+    if hits:
+        return "\n\n".join(
+            f"[片段 {i}] {h['text']}" for i, h in enumerate(hits, start=1)
+        )
+    return "（未在模组原文中找到直接匹配的内容，请依据结构化模组资料与你的经验续写。）"
+
+
+async def _module_lookup_passages_async(
+    db: Session, module: Module, game_session: GameSession, query: str,
+) -> str:
+    scene_id = game_session.current_scene_id
+    module_id = module.id
+    try:
+        hits = await _run_readonly_db(
+            db,
+            lambda rdb: module_rag_service.retrieve(
+                rdb, module_id, query, k=3, scene_id=scene_id, rerank=True,
+            ),
         )
     except Exception:  # noqa: BLE001 — 检索失败降级为无命中
         logger.exception("模组原文检索失败（已降级）：module=%s", module.id)
@@ -437,20 +517,21 @@ def _build_kp_tool_executor(
         query = kv.get("query", "").strip()
         if not query:
             return kp_tools.ToolOutcome("参数缺失：query 为必填。")
+        # 同步预占配额后再 await：并发只读查阅不会绕过每轮硬配额。
         lookup_used += 1
         if name == "rule_lookup":
-            passages = _rule_lookup_passages(db, query, module.rule_system, game_session)
+            passages = await _rule_lookup_passages_async(db, query, module.rule_system, game_session)
             return kp_tools.ToolOutcome(
                 KP_RULE_CONTINUATION_PROMPT.format(query=query, passages=passages),
                 chunks=[_make_chunk("system", "守秘人翻阅规则书……")],
             )
         if name == "recall_history":
-            passages = _recall_history_passages(db, session_id, game_session, query)
+            passages = await _recall_history_passages_async(db, session_id, game_session, query)
             return kp_tools.ToolOutcome(
                 KP_RECALL_CONTINUATION_PROMPT.format(query=query, passages=passages),
                 chunks=[_make_chunk("system", "守秘人回想早前的事……")],
             )
-        passages = _module_lookup_passages(db, module, game_session, query)
+        passages = await _module_lookup_passages_async(db, module, game_session, query)
         return kp_tools.ToolOutcome(
             KP_MODULE_CONTINUATION_PROMPT.format(query=query, passages=passages),
             chunks=[_make_chunk("system", "守秘人翻阅模组手稿……")],
@@ -692,18 +773,27 @@ def _build_kp_tool_executor(
         name = call.name
         plugin_tool = plugin_tools.get(name)
         if plugin_tool is not None:
+            norm_args, arg_error = kp_tools.validate_tool_arguments(
+                getattr(plugin_tool, "parameters", None), call.arguments, enforce_required=True,
+            )
+            if arg_error:
+                return kp_tools.ToolOutcome(f"工具 {name} 参数无效：{arg_error}请修正后重试，或直接继续叙述。")
             try:
-                return await _h_plugin(plugin_tool, call.arguments or {})
+                return await _h_plugin(plugin_tool, norm_args)
             except Exception:
                 logger.exception("插件工具执行失败: %s session=%s", name, session_id)
                 return kp_tools.ToolOutcome(
                     f"工具 {name} 执行出错，请不要重试该工具，直接继续叙述。"
                 )
-        kv = {k: str(v).strip() for k, v in (call.arguments or {}).items() if v is not None}
-        if kp_tools.TOOLS_BY_NAME.get(name) is None:
+        spec = kp_tools.TOOLS_BY_NAME.get(name)
+        if spec is None:
             return kp_tools.ToolOutcome(
                 f"无此工具：{name}。只可调用系统提供的工具；若无需工具，直接继续叙述。"
             )
+        norm_args, arg_error = kp_tools.validate_tool_arguments(spec.parameters, call.arguments)
+        if arg_error:
+            return kp_tools.ToolOutcome(f"工具 {name} 参数无效：{arg_error}请修正后重试，或直接继续叙述。")
+        kv = {k: str(v).strip() for k, v in norm_args.items() if v is not None}
         handler = handlers.get(name)
         if handler is None:
             return kp_tools.ToolOutcome(
@@ -784,6 +874,8 @@ async def _run_kp_agent_loop(
     usage_probe: dict | None = None,
     npc_guard=None,
     pause_sink: Callable[[str], str | None] | None = None,
+    checkpoint_sink: Callable[[dict], None] | None = None,
+    initial_used_tools: list[str] | None = None,
 ) -> AsyncIterator[str]:
     """KP agent loop：与 _stream_narration_filtered 并列的新路径（use_tool_calls 开启时用）。
 
@@ -793,25 +885,15 @@ async def _run_kp_agent_loop(
 
     - 步数上限 max_steps（默认 MAX_TOOL_LOOP_STEPS）：超限由系统直接输出暂停说明，不追加模型请求；
       ``pause_sink(text) -> event_id`` 给定时把暂停说明落成系统事件（编排层传入），否则只广播；
+      ``checkpoint_sink(checkpoint)`` 给定时在步数耗尽或预算耗尽处落盘断点，供后续从第 k 步续跑；
     - 裁定轮（plan.requires_check）：采样降温 _CHECK_TURN_TEMPERATURE，且若模型始终没
       发起 dice_check/opposed_check，则按计划确定性补掷（等价 KPAgent 的补指令兜底）；
     - 模型把指令写成文本时（手写 prompt 旧习惯）：解析成合成 ToolCall 走同一执行器，
       [MOVE] 内联标记照旧生效，[SAY]/[GROUP] 由文本过滤器照常处理；
-    - 执行器返回 suspend（如已挂「待玩家投骰」）：本轮生成就此收束。
+    - 执行器返回 suspend（如已挂「待玩家投骰」）：立即中断本批次后续工具并收束本轮生成。
     产物写入 result（与旧路径同构）；validator 终检、落库、世界记忆钩子、幕后推演等
     收尾由调用方与旧路径共用——loop 只替换「生成 + 指令执行」段。
-
-    ``masker_factory``：正文 [SAY] 气泡的遮名器，与 say() 工具同一口径（见
-    ``narration_scanner.NarrationScanner._shown_name``）。每步现建一把——上一步的
-    npc_act 台词可能已落库；再追加本轮此前 say() / [SAY] 的台词正文（还在 result 里攒着）。
-
-    ``usage_probe``：给定时把**第一步**调用的服务端 usage 写进 ``usage_probe["first"]``。
-    第一步的输入恰好是「调用方的 messages + tools」，是预算校准唯一口径对得上的样本；
-    循环结束后的 ``llm.last_usage`` 是最后一步的，多了前面各步累积的工具往返，拿它校准
-    会让系数随工具步数抖动、系统性偏低（见 turn_context._record_turn_usage）。
     """
-    # 整个工具循环记一段（各步调用的合计）；工具里调起的 NPC 代演、查规则续写各自另记一段，
-    # 独占口径下不会重复算进这里。
     if max_steps is None:
         max_steps = tool_loop_max_steps()
     with agent_trace.span("kp", "主叙事（工具循环）") as trace:
@@ -820,15 +902,26 @@ async def _run_kp_agent_loop(
             group_label=group_label, plan=plan, max_steps=max_steps, party_names=party_names,
             shown_dialogues=shown_dialogues, event_order=event_order,
             masker_factory=masker_factory, usage_probe=usage_probe, npc_guard=npc_guard,
-            pause_sink=pause_sink,
+            pause_sink=pause_sink, checkpoint_sink=checkpoint_sink,
+            initial_used_tools=initial_used_tools,
         ):
             yield chunk
+
+
+def _all_readonly_lookups(tool_calls: list[ToolCall]) -> bool:
+    if len(tool_calls) < 2:
+        return False
+    return all(
+        (spec := kp_tools.TOOLS_BY_NAME.get(tc.name)) is not None and spec.kind == "lookup"
+        for tc in tool_calls
+    )
 
 
 async def _kp_agent_loop_body(
     llm, messages: list[dict], result: list, execute_tool, trace, *,
     tools, npcs, group_label, plan, max_steps, party_names, shown_dialogues,
     event_order, masker_factory, usage_probe, npc_guard, pause_sink=None,
+    checkpoint_sink=None, initial_used_tools=None,
 ) -> AsyncIterator[str]:
     tools = tools if tools is not None else kp_tools.openai_tool_schemas()
     requires_check = bool(plan is not None and plan.requires_check)
@@ -837,10 +930,23 @@ async def _kp_agent_loop_body(
     did_check = False
     natural_end = False
     deferred_cards: list = []      # 押后到本轮末尾再放的展示卡（见 _DEFERRED_CARD_KINDS）
-    # 工具轮次与用到的工具：这一段现已是整个回合最贵的部分（实测一轮 5 次调用、输入 57.1k）。
-    # 轮次是乘数——每轮都要把累积消息整份重发、模型每轮再思考一遍。不记下「几轮、哪些工具」，
-    # 就只能看到「KP 叙事 95.7s」而不知道是谁把它拖长的。
-    used_tools: list[str] = []
+    used_tools: list[str] = list(initial_used_tools or ())
+    completed_steps = 0
+
+    def _save_checkpoint(reason: str) -> None:
+        if checkpoint_sink is None:
+            return
+        try:
+            checkpoint_sink({
+                "reason": reason,
+                "step": completed_steps,
+                "group": group_label,
+                "used_tools": list(used_tools),
+                "messages": list(messages),
+                "plan": plan.model_dump() if plan is not None and hasattr(plan, "model_dump") else None,
+            })
+        except Exception:
+            logger.exception("保存工具循环断点失败（忽略）")
 
     def _step_masker() -> npc_identity.NameMasker | None:
         if masker_factory is None:
@@ -860,13 +966,18 @@ async def _kp_agent_loop_body(
         step = NarrationResult()
         tool_calls: list[ToolCall] = []
         reasoning_parts: list[str] = []
+        thinking_blocks: list[dict] = []
 
-        async def _text_deltas(calls=tool_calls, reasoning=reasoning_parts):
+        async def _text_deltas(
+            calls=tool_calls, reasoning=reasoning_parts, blocks=thinking_blocks,
+        ):
             async for delta in llm.stream_chat(messages, tools=tools, temperature=temperature):
                 if delta.kind == "text" and delta.text:
                     yield delta.text
                 elif delta.kind == "reasoning" and delta.text:
                     reasoning.append(delta.text)
+                elif delta.kind == "thinking_block" and delta.extra:
+                    blocks.append(dict(delta.extra))
                 elif delta.kind == "tool_call" and delta.tool_call is not None:
                     calls.append(delta.tool_call)
 
@@ -881,6 +992,11 @@ async def _kp_agent_loop_body(
                 npc_guard=npc_guard,
             ):
                 yield chunk
+        except call_budget.BudgetExceeded:
+            _merge_step_result(result, step)
+            _log_rounds()
+            _save_checkpoint("budget_exceeded")
+            raise
         except BaseException:
             _merge_step_result(result, step)  # 断流也保住已生成片段（调用方负责落库）
             raise
@@ -903,6 +1019,7 @@ async def _kp_agent_loop_body(
             natural_end = True
             break
 
+        completed_steps += 1
         used_tools.extend(tc.name for tc in tool_calls)
         assistant_message = {
             "role": "assistant",
@@ -926,20 +1043,33 @@ async def _kp_agent_loop_body(
             # DeepSeek 思考模型要求工具续接请求保留产生 tool_calls 时的完整思考内容；
             # 其他 OpenAI 兼容供应商没有该字段时保持原消息格式。
             assistant_message["reasoning_content"] = "".join(reasoning_parts)
+        if thinking_blocks:
+            # Anthropic 扩展思考块（含 signature / redacted_thinking），仅 AnthropicProvider 消费。
+            assistant_message[THINKING_BLOCKS_KEY] = thinking_blocks
         messages.append(assistant_message)
         suspended = False
-        for tc in tool_calls:
+
+        if _all_readonly_lookups(tool_calls):
+            # 同一轮并行发出多条只读查阅（rule_lookup/module_lookup/recall_history）：
+            # 并发执行降延迟，随后严格按原始顺序落 chunk 与回注 tool result。
+            outcomes = await asyncio.gather(*(execute_tool(tc) for tc in tool_calls))
+            pairs = list(zip(tool_calls, outcomes))
+        else:
+            pairs = None
+
+        iterable = pairs if pairs is not None else ((tc, None) for tc in tool_calls)
+        for tc, precomputed in iterable:
             if tc.name in ("dice_check", "opposed_check"):
                 did_check = True
-            outcome = await execute_tool(tc)
+            outcome = precomputed if precomputed is not None else await execute_tool(tc)
+            usage_tracker.record_tool_io(
+                name=tc.name, arguments=tc.arguments,
+                result=outcome.result_text, suspend=outcome.suspend,
+            )
             for chunk in outcome.chunks:
                 if _is_deferred_card(chunk):
-                    # 押后到本轮末尾（见 _DEFERRED_CARD_KINDS）。**刻意不记 event_order**：
-                    # 没进重排清单的事件会被 reorder_turn_events 追加到本轮最后，
-                    # 于是落库顺序与这里的屏幕顺序自然一致，不用另写一套排序。
                     deferred_cards.append(chunk)
                     continue
-                # 记录该工具事件在广播时的旁白偏移，供收尾把它重排回旁白中的正确位置
                 if event_order is not None:
                     _record_chunk_event(event_order, chunk, len(result[0]))
                 yield chunk
@@ -947,23 +1077,21 @@ async def _kp_agent_loop_body(
                 "role": "tool", "tool_call_id": tc.id, "content": outcome.result_text,
             })
             if outcome.suspend:
+                # 一旦进入挂起态（待玩家投骰 / 开战 / 追逐），立即中断本批次剩余工具调用，
+                # 避免挂起后继续执行同批次里的后续状态变更（如 scene_change / set_flag）。
                 suspended = True
+                break
         if suspended:
             _log_rounds()
             for card in deferred_cards:
                 yield card
             return
-        # 调过工具就必须再跑一轮，哪怕只是为了确认「没有更多工具了」——那一轮往往几乎不产
-        # 文本，屏幕上只剩一个不动的脉冲点。这里说明一句正在做什么；下一轮一有正文到达，
-        # 前端会自行清掉这行字（见 GameSessionPage 对 narration 增量的处理）。
         yield _make_chunk("housekeeping", _step_note(tool_calls))
 
     _log_rounds()
     if not natural_end:
-        # 系统确定性暂停：不再额外请求模型生成收尾——那一次生成会把未执行的动作叙述成已完成。
-        # 暂停说明是系统事实而非 KP 旁白：不并入 result（不进叙事、不被终检/润色改写、下一轮
-        # 也不会被当成 KP 说过的话），由 pause_sink 落成系统事件并按广播位置排回交错顺序。
         trace.fields["paused"] = True
+        _save_checkpoint("max_steps")
         notice = call_budget.TOOL_LOOP_PAUSE_NOTICE
         event_id = pause_sink(notice) if pause_sink is not None else None
         chunk = _make_chunk(

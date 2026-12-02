@@ -28,6 +28,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import logging
 import sys
@@ -47,6 +48,62 @@ PLUGIN_API_VERSION = 1
 _RESERVED_PREFIX = "coc7."
 _MODULE_NS = "coc_player_plugins"
 
+#: 静态安全审计拦截的高危模块与调用（在 exec_module 之前拦截，避免恶意规则插件执行系统命令或外联）。
+_BLOCKED_PLUGIN_MODULES = frozenset({
+    "subprocess", "socket", "ctypes", "urllib", "http", "ftplib", "smtplib",
+    "multiprocessing", "importlib", "pty", "webbrowser", "httpx", "requests",
+})
+_BLOCKED_BUILTINS = frozenset({"eval", "exec", "compile", "__import__"})
+_BLOCKED_ATTR_CALLS: dict[str, frozenset[str]] = {
+    "os": frozenset({
+        "system", "popen", "spawnl", "spawnlp", "spawnv", "spawnvp",
+        "execl", "execle", "execlp", "execv", "execve", "execvp", "remove", "unlink", "rmdir",
+    }),
+    "shutil": frozenset({"rmtree"}),
+}
+
+
+def audit_plugin_source(path: Path) -> list[str]:
+    """在执行插件代码之前做静态 AST 安全审计，返回命中的高危行为清单。
+
+    语法错误留给后续 ``load_module`` 报常规「导入失败」，这里只拦截高危导入与调用。
+    """
+    files = (
+        sorted(path.parent.rglob("*.py"))
+        if path.name == "__init__.py"
+        else [path]
+    )
+    findings: list[str] = []
+    for src_path in files:
+        try:
+            tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))
+        except (SyntaxError, OSError, UnicodeDecodeError):
+            continue
+        aliases: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root = alias.name.split(".")[0]
+                    aliases[alias.asname or root] = root
+                    if root in _BLOCKED_PLUGIN_MODULES:
+                        findings.append(f"禁止导入高危模块 {alias.name}")
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                root = node.module.split(".")[0]
+                if root in _BLOCKED_PLUGIN_MODULES:
+                    findings.append(f"禁止导入高危模块 {node.module}")
+                for alias in node.names:
+                    if root in _BLOCKED_ATTR_CALLS and alias.name in _BLOCKED_ATTR_CALLS[root]:
+                        findings.append(f"禁止导入高危函数 {root}.{alias.name}")
+            elif isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in _BLOCKED_BUILTINS:
+                    findings.append(f"禁止调用高危内置函数 {node.func.id}()")
+                elif isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name):
+                    mod = aliases.get(node.func.value.id, node.func.value.id)
+                    if mod in _BLOCKED_ATTR_CALLS and node.func.attr in _BLOCKED_ATTR_CALLS[mod]:
+                        findings.append(f"禁止调用高危接口 {mod}.{node.func.attr}()")
+    # 去重保序
+    return list(dict.fromkeys(findings))
+
 
 @dataclass
 class PluginInfo:
@@ -60,6 +117,7 @@ class PluginInfo:
     status: str = "failed"   # loaded | failed
     error: str = ""
     components: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
 
 def discover(directory: Path) -> list[Path]:
@@ -97,6 +155,7 @@ def load_module(path: Path) -> ModuleType:
 
 def read_plugin(
     path: Path, rule_system: str, reserved_tool_names: Iterable[str] = (),
+    *, allow_unsafe: bool = False,
 ) -> tuple[PluginInfo, list[Component]]:
     """导入一个插件并做静态校验（不涉及与其他组件的冲突）。
 
@@ -105,6 +164,12 @@ def read_plugin(
     """
     reserved = frozenset(reserved_tool_names)
     info = PluginInfo(file=path.parent.name if path.name == "__init__.py" else path.name)
+    audit_findings = audit_plugin_source(path)
+    if audit_findings:
+        info.warnings = list(audit_findings)
+        if not allow_unsafe:
+            info.error = "安全审计未通过（拒绝加载）：" + "；".join(audit_findings)
+            return info, []
     try:
         module = load_module(path)
     except Exception as e:  # noqa: BLE001 — 插件里什么错都可能有，一律隔离

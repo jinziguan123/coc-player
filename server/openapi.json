@@ -1158,6 +1158,11 @@
           "content": {
             "title": "Content",
             "type": "string"
+          },
+          "madness_rewrite": {
+            "default": false,
+            "title": "Madness Rewrite",
+            "type": "boolean"
           }
         },
         "required": [
@@ -1617,6 +1622,17 @@
           "content"
         ],
         "title": "EventEditRequest",
+        "type": "object"
+      },
+      "GenerateModuleImagesRequest": {
+        "properties": {
+          "force": {
+            "default": false,
+            "title": "Force",
+            "type": "boolean"
+          }
+        },
+        "title": "GenerateModuleImagesRequest",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -2414,6 +2430,19 @@
         "title": "LanToggle",
         "type": "object"
       },
+      "LiveSegment": {
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "LiveSegment",
+        "type": "object"
+      },
       "LuckDecisionRequest": {
         "description": "对「要不要动用幸运」拍板。\n\n两种用法各有各的代价，玩家自己挑：``spend`` 补差额买下这次成功（官方，规则书 p.85），\n``reroll`` 烧固定点数整骰重掷（村规）。都不选就是放弃，接受原来的结果。",
         "properties": {
@@ -2588,6 +2617,12 @@
             "title": "Endings",
             "type": "array"
           },
+          "events": {
+            "default": [],
+            "items": {},
+            "title": "Events",
+            "type": "array"
+          },
           "handouts": {
             "default": [],
             "items": {},
@@ -2623,6 +2658,11 @@
             "title": "Scenes",
             "type": "array"
           },
+          "schema_version": {
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
           "theme": {
             "title": "Theme",
             "type": "string"
@@ -2646,6 +2686,12 @@
             "format": "date-time",
             "title": "Updated At",
             "type": "string"
+          },
+          "validation": {
+            "additionalProperties": true,
+            "default": {},
+            "title": "Validation",
+            "type": "object"
           },
           "world_setting": {
             "additionalProperties": true,
@@ -2728,6 +2774,18 @@
               }
             ],
             "title": "Endings"
+          },
+          "events": {
+            "anyOf": [
+              {
+                "items": {},
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Events"
           },
           "handouts": {
             "default": [],
@@ -4012,6 +4070,184 @@
           "base_attributes"
         ],
         "title": "SkillPointsRequest",
+        "type": "object"
+      },
+      "SpeechProfile": {
+        "description": "朗读（TTS）配置：与文本、生图配置并列，独立增删改与激活。\n\n一条都不激活 = 不走服务端合成，前端退回浏览器自带朗读（Web Speech API，零配置零费用）。\n后端：\n- ``deepseek``：DeepSeek 的 ``POST /v1/tools/tts``（音色 stella/tide，无语速/模型参数）；\n- ``openai``：OpenAI 兼容的 ``POST {base}/audio/speech``——OpenAI 本家、各家中转与\n  Kokoro-FastAPI / openedai-speech 等本机开源 TTS 都认这个形状，一个后端覆盖一大片。",
+        "properties": {
+          "api_key": {
+            "default": "",
+            "title": "Api Key",
+            "type": "string"
+          },
+          "backend": {
+            "default": "deepseek",
+            "title": "Backend",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "title": "Base Url",
+            "type": "string"
+          },
+          "id": {
+            "default": "",
+            "title": "Id",
+            "type": "string"
+          },
+          "is_active": {
+            "default": false,
+            "title": "Is Active",
+            "type": "boolean"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "speed": {
+            "default": 1.0,
+            "title": "Speed",
+            "type": "number"
+          },
+          "voice": {
+            "default": "",
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "title": "SpeechProfile",
+        "type": "object"
+      },
+      "SpeechProfileCreate": {
+        "properties": {
+          "api_key": {
+            "default": "",
+            "title": "Api Key",
+            "type": "string"
+          },
+          "backend": {
+            "default": "deepseek",
+            "title": "Backend",
+            "type": "string"
+          },
+          "base_url": {
+            "default": "",
+            "title": "Base Url",
+            "type": "string"
+          },
+          "model": {
+            "default": "",
+            "title": "Model",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "speed": {
+            "default": 1.0,
+            "title": "Speed",
+            "type": "number"
+          },
+          "voice": {
+            "default": "",
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "SpeechProfileCreate",
+        "type": "object"
+      },
+      "SpeechProfileUpdate": {
+        "properties": {
+          "api_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Api Key"
+          },
+          "backend": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backend"
+          },
+          "base_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Url"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "speed": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Speed"
+          },
+          "voice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voice"
+          }
+        },
+        "title": "SpeechProfileUpdate",
         "type": "object"
       },
       "SwitchRequest": {
@@ -5432,6 +5668,57 @@
           }
         },
         "summary": "Regenerate Character Guidance",
+        "tags": [
+          "modules"
+        ]
+      }
+    },
+    "/api/modules/{module_id}/images/generate": {
+      "post": {
+        "description": "批量生成并保存模组配图（场景/NPC/线索），以后台任务形式跑，返回任务 id。",
+        "operationId": "generate_module_images_api_modules__module_id__images_generate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "module_id",
+            "required": true,
+            "schema": {
+              "title": "Module Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateModuleImagesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Generate Module Images",
         "tags": [
           "modules"
         ]
@@ -7756,7 +8043,7 @@
     },
     "/api/sessions/{session_id}/agent-traces": {
       "get": {
-        "description": "KP 面板的 Agent 调用轨迹；仅房主可见。",
+        "description": "KP 面板的 Agent 调用轨迹；仅房主可见。``include_detail=true`` 返回含 I/O 快照的详情。",
         "operationId": "get_agent_traces_api_sessions__session_id__agent_traces_get",
         "parameters": [
           {
@@ -7778,6 +8065,16 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "include_detail",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Detail",
+              "type": "boolean"
             }
           }
         ],
@@ -7807,6 +8104,61 @@
           }
         ],
         "summary": "Get Agent Traces",
+        "tags": [
+          "sessions"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/agent-traces/{trace_id}": {
+      "get": {
+        "description": "单条 Agent 轨迹的完整 I/O 详情（提示词、模型输出、工具调用入参与返回）；仅房主可见。",
+        "operationId": "get_agent_trace_detail_api_sessions__session_id__agent_traces__trace_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "trace_id",
+            "required": true,
+            "schema": {
+              "title": "Trace Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Get Agent Trace Detail",
         "tags": [
           "sessions"
         ]
@@ -8692,6 +9044,60 @@
         "summary": "Edit Event",
         "tags": [
           "chat"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/events/{event_id}/tts": {
+      "post": {
+        "operationId": "speak_event_api_sessions__session_id__events__event_id__tts_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "event_id",
+            "required": true,
+            "schema": {
+              "title": "Event Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Speak Event",
+        "tags": [
+          "tts"
         ]
       }
     },
@@ -10670,6 +11076,52 @@
         ]
       }
     },
+    "/api/sessions/{session_id}/resume-tool-loop": {
+      "post": {
+        "description": "从上次因步数/预算暂停保存的断点继续执行工具循环，不重复执行已完成工具。",
+        "operationId": "resume_tool_loop_api_sessions__session_id__resume_tool_loop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Resume Tool Loop",
+        "tags": [
+          "chat"
+        ]
+      }
+    },
     "/api/sessions/{session_id}/roll": {
       "post": {
         "description": "玩家点『投骰』：对一个待定检定掷骰，结果交 KP 据达成等级续写（fire-and-forget）。",
@@ -11264,6 +11716,62 @@
         "summary": "Travel",
         "tags": [
           "chat"
+        ]
+      }
+    },
+    "/api/sessions/{session_id}/tts/live": {
+      "post": {
+        "description": "KP 生成过程中按段朗读：前端把流式旁白切成句 / 段逐段请求，后端核对这段字确实是\n本局这次生成已广播出去的内容。返回形状与按消息朗读一致。",
+        "operationId": "speak_live_segment_api_sessions__session_id__tts_live_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LiveSegment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "APIKeyHeader": []
+          }
+        ],
+        "summary": "Speak Live Segment",
+        "tags": [
+          "tts"
         ]
       }
     },
@@ -12209,6 +12717,303 @@
         ]
       }
     },
+    "/api/settings/ai/speech-profiles": {
+      "get": {
+        "operationId": "list_speech_profiles_api_settings_ai_speech_profiles_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SpeechProfile"
+                  },
+                  "title": "Response List Speech Profiles Api Settings Ai Speech Profiles Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Speech Profiles",
+        "tags": [
+          "settings"
+        ]
+      },
+      "post": {
+        "operationId": "create_speech_profile_api_settings_ai_speech_profiles_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechProfileCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechProfile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Create Speech Profile",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/ai/speech-profiles/deactivate": {
+      "post": {
+        "description": "全部停用 = 改用浏览器自带朗读（不删配置，随时切回来）。",
+        "operationId": "deactivate_speech_profiles_api_settings_ai_speech_profiles_deactivate_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Deactivate Speech Profiles",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/ai/speech-profiles/{profile_id}": {
+      "delete": {
+        "operationId": "delete_speech_profile_api_settings_ai_speech_profiles__profile_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Speech Profile",
+        "tags": [
+          "settings"
+        ]
+      },
+      "put": {
+        "operationId": "update_speech_profile_api_settings_ai_speech_profiles__profile_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpeechProfileUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechProfile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Speech Profile",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/ai/speech-profiles/{profile_id}/activate": {
+      "post": {
+        "operationId": "activate_speech_profile_api_settings_ai_speech_profiles__profile_id__activate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Activate Speech Profile",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/ai/speech-profiles/{profile_id}/key": {
+      "get": {
+        "operationId": "reveal_speech_profile_key_api_settings_ai_speech_profiles__profile_id__key_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reveal Speech Profile Key",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
+    "/api/settings/ai/speech-profiles/{profile_id}/test": {
+      "post": {
+        "description": "真合成一句短话——走运行时同一条装配路径，「测试通过」即跑团时读得出来。",
+        "operationId": "test_speech_profile_api_settings_ai_speech_profiles__profile_id__test_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "profile_id",
+            "required": true,
+            "schema": {
+              "title": "Profile Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Test Speech Profile",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/settings/ai/status": {
       "get": {
         "description": "开局前置校验：是否存在可用的激活 AI 配置（有 api_key + model_name）。\n\n前端在创建会话/开场前调用，未配置时引导用户去设置页，避免开场直接失败还无从下手。",
@@ -12753,6 +13558,57 @@
         "summary": "Dismiss Task",
         "tags": [
           "tasks"
+        ]
+      }
+    },
+    "/api/tts/{name}": {
+      "get": {
+        "description": "已缓存的给文件（支持 Range，可拖动）；还在合成的边收边转。\n\n``full=1``：等合成完再给整个文件——给那些播不了「长度未知的流式 WAV」的内核兜底\n（前端在流式播放出错时用它重试一次）。",
+        "operationId": "get_audio_api_tts__name__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "full",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Full",
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Audio",
+        "tags": [
+          "tts"
         ]
       }
     }

@@ -201,7 +201,11 @@ async def run(
             if not retained:
                 ctx.result.clear_presentation()
                 ctx.event_order.clear()
-                held = [c for c in held if getattr(c, "type", None) not in {"narration", "dialogue"}]
+                held = [
+                    c for c in held
+                    if getattr(c, "id", None) is not None
+                    or getattr(c, "type", None) not in {"narration", "dialogue"}
+                ]
         if not spec.buffer_until_validated:
             for chunk in held:
                 broadcast(chunk)

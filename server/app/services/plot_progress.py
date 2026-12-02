@@ -240,6 +240,7 @@ def _progress_note(module: Any, flags_before: set[str], to_set: list[str],
 
 async def apply_planned_flags(
     db: Session, session_id: str, game_session: GameSession, module: Any, plan: Any,
+    *, on_flags_changed=None,
 ) -> AsyncIterator[str]:
     """叙事后落实规划器裁定的剧情标志（校验 + 落库 + KP 专属事件）。
 
@@ -251,8 +252,6 @@ async def apply_planned_flags(
     policy = getattr(plan, "scene_policy", None)
     if policy is None or not (policy.set_flags or policy.clear_flags):
         return
-    # 延迟导入：turn_effects → turn_context → turn_planner → 本模块，顶层导入会成环
-    from app.services import turn_effects
     try:
         db.refresh(game_session)
         before = entity_state.active_flags(game_session)
@@ -288,8 +287,9 @@ async def apply_planned_flags(
             ),
             apply, duplicate=None, already=lambda: False,
         )
-        # 配图等联动只在提交之后做一次。
-        chunks = turn_effects._after_flags_changed(db, session_id, game_session)
+        # 配图等联动只在提交之后做一次；回调由编排层注入，避免 plot_progress 反向依赖 turn_effects。
+        db.refresh(game_session)
+        chunks = list(on_flags_changed(db, session_id, game_session)) if on_flags_changed is not None else []
         logger.info(
             "规划器剧情标志落实：session=%s 置=%s 清=%s", session_id, to_set, to_clear,
         )

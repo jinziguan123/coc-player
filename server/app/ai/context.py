@@ -10,7 +10,7 @@ from typing import NamedTuple
 from app.ai.token_estimate import estimate_text_tokens as _estimate_tokens
 
 from app import agent_settings
-from app.ai import profile_store
+from app.ai import input_guard, profile_store
 from app.ai.provider import CACHE_BLOCKS_KEY, CACHE_BREAK_KEY
 from app.config import settings
 from app.models.character import Character
@@ -811,17 +811,19 @@ def _events_to_messages_indexed(
         elif ev.event_type == "dialogue":
             if ev.actor_id and ev.actor_id in party:
                 name = ev.actor_name or "队员"
-                raw.append({"role": "user", "content": f"[{name}] “{ev.content}”"})
+                safe_text = input_guard.sanitize_player_text(ev.content or "")
+                raw.append({"role": "user", "content": f"[{name}] “{safe_text}”"})
             elif ev.actor_name:
                 raw.append({"role": "assistant", "content": ev.actor_name + "：“" + ev.content + "”"})
             else:
-                raw.append({"role": "user", "content": ev.content})
+                raw.append({"role": "user", "content": input_guard.sanitize_player_text(ev.content or "")})
         elif ev.event_type == "action":
+            safe_text = input_guard.sanitize_player_text(ev.content or "")
             if ev.actor_id and ev.actor_id in party:
                 name = ev.actor_name or "队员"
-                raw.append({"role": "user", "content": f"[{name} 行动] " + ev.content})
+                raw.append({"role": "user", "content": f"[{name} 行动] " + safe_text})
             else:
-                raw.append({"role": "user", "content": "[行动] " + ev.content})
+                raw.append({"role": "user", "content": "[行动] " + safe_text})
         if len(raw) > n:
             origin.append(i)
     merged: list[dict] = []
@@ -901,7 +903,7 @@ def _format_module_excerpts(
     """把检索到的原文片段渲染成摘录小节正文：逐块截断 + 编号平铺。"""
     lines: list[str] = []
     for i, ex in enumerate(excerpts, start=1):
-        text = (ex.get("text") or "").strip()
+        text = input_guard.sanitize_untrusted_reference((ex.get("text") or "").strip())
         if not text:
             continue
         if len(text) > max_chars:

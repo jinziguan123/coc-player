@@ -1,8 +1,15 @@
 import asyncio
+import logging
+import random
 import time
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
+
+import httpx
+
+logger = logging.getLogger(__name__)
 
 # ── 上下文装配 → Provider 的进程内契约 ──────────────────────────────────────
 # 上下文组装方（app.ai.context）可以在**开头的** system 消息上挂这个键，值是把该条系统
@@ -19,8 +26,135 @@ CACHE_BLOCKS_KEY = "_cache_blocks"
 # 末尾打缓存断点；前缀自动缓存的服务端（DeepSeek / OpenAI）用不上，剔除即可。
 CACHE_BREAK_KEY = "_cache_break"
 
+# Anthropic 扩展思考块（含 signature / redacted_thinking）：工具循环回传时由
+# AnthropicProvider 消费，其他 Provider（OpenAI 兼容端）经 strip_provider_keys 剔除。
+THINKING_BLOCKS_KEY = "_thinking_blocks"
+
 # 仅供 Provider 内部消费、不得出现在请求体里的键（未来新增同类元数据一并加到这里）。
-_PROVIDER_ONLY_KEYS = (CACHE_BLOCKS_KEY, CACHE_BREAK_KEY)
+_PROVIDER_ONLY_KEYS = (CACHE_BLOCKS_KEY, CACHE_BREAK_KEY, THINKING_BLOCKS_KEY)
+
+
+# ── 共享 HTTP 连接池（按事件循环隔离，避免每次 get_llm() 泄漏 AsyncClient）─────────
+
+_HTTP_LIMITS = httpx.Limits(max_connections=64, max_keepalive_connections=16)
+_LOOP_CLIENTS: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[float, httpx.AsyncClient]
+] = weakref.WeakKeyDictionary()
+
+
+def get_shared_http_client(timeout: float = 120.0) -> httpx.AsyncClient:
+    """获取当前事件循环复用的 ``httpx.AsyncClient``。
+
+    - 运行在事件循环内（生产请求与异步任务）：按 ``(loop, timeout)`` 复用连接池，
+      保持 TCP/TLS Keep-Alive 并在应用关停时经 ``close_shared_http_clients()`` 统一关闭。
+    - 运行在事件循环外（典型如单测里在 ``asyncio.run`` 之前构造 Provider 并打桩
+      ``prov._client``）：返回独立实例，避免测试打桩相互串扰。
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return httpx.AsyncClient(timeout=timeout, limits=_HTTP_LIMITS)
+    bucket = _LOOP_CLIENTS.setdefault(loop, {})
+    client = bucket.get(timeout)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout, limits=_HTTP_LIMITS)
+        bucket[timeout] = client
+    return client
+
+
+async def close_shared_http_clients() -> None:
+    """关闭所有已登记的共享 HTTP 客户端（应用 lifespan 退出时调用）。"""
+    clients: list[httpx.AsyncClient] = []
+    for bucket in list(_LOOP_CLIENTS.values()):
+        clients.extend(bucket.values())
+        bucket.clear()
+    _LOOP_CLIENTS.clear()
+    for client in clients:
+        if not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception:
+                logger.debug("关闭共享 HTTP 客户端失败（忽略）", exc_info=True)
+
+
+# ── 共享端点连通性熔断与重试退避（OpenAI / Anthropic 共用）────────────────────
+
+CONNECT_ERRORS = (httpx.ConnectError,)
+TRANSIENT_ERRORS = (
+    httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
+    httpx.ReadTimeout, httpx.ConnectTimeout, httpx.PoolTimeout,
+) + CONNECT_ERRORS
+
+CONNECT_DOWN_TTL = 15.0
+_endpoint_down_at: dict[str, float] = {}
+DOWN_HINT = "刚刚连不上模型服务，本次直接跳过重试"
+
+
+def mark_endpoint_down(url: str) -> None:
+    _endpoint_down_at[url] = time.monotonic()
+
+
+def endpoint_is_down(url: str) -> bool:
+    at = _endpoint_down_at.get(url)
+    if at is None:
+        return False
+    if time.monotonic() - at < CONNECT_DOWN_TTL:
+        return True
+    _endpoint_down_at.pop(url, None)
+    return False
+
+
+def reset_endpoint_health() -> None:
+    """清空所有端点的熔断记录（供回合开始、重新生成与测试使用）。"""
+    _endpoint_down_at.clear()
+
+
+def is_retryable_status(status_code: int) -> bool:
+    """429（限流）与 5xx（服务端瞬时故障）可退避重试；其余 4xx（鉴权/参数）立即失败。"""
+    return status_code == 429 or status_code >= 500
+
+
+def parse_retry_after(response: httpx.Response | None) -> float | None:
+    """解析上游 429/503 返回的 ``Retry-After`` 秒数并夹在 [0.1, 30.0]。"""
+    if response is None:
+        return None
+    headers = getattr(response, "headers", None)
+    raw = headers.get("retry-after") if headers else None
+    if raw is None:
+        return None
+    try:
+        secs = float(str(raw).strip())
+    except ValueError:
+        return None
+    if secs <= 0:
+        return None
+    return max(0.1, min(secs, 30.0))
+
+
+def retry_delay_seconds(attempt: int, *, response: httpx.Response | None = None) -> float:
+    """计算第 ``attempt`` 次失败后的退避等待（支持 Retry-After + 指数抖动）。"""
+    retry_after = parse_retry_after(response)
+    if retry_after is not None:
+        return min(30.0, retry_after * random.uniform(1.0, 1.15))
+    base = 0.6 * (2 ** max(0, attempt))
+    return min(15.0, base * random.uniform(0.85, 1.15))
+
+
+def http_error_detail(error: httpx.HTTPStatusError) -> str:
+    """提取上游 4xx/5xx 的短错误信息，避免日志只剩状态码。"""
+    response = error.response
+    try:
+        data = response.json()
+        message = (data.get("error") or {}).get("message") if isinstance(data, dict) else None
+        if message:
+            return str(message).replace("\n", " ")[:500]
+    except Exception:
+        pass
+    try:
+        body = (response.text or "").replace("\n", " ").strip()
+    except Exception:
+        body = ""
+    return body[:500]
 
 
 def strip_provider_keys(messages: list[dict]) -> list[dict]:
@@ -144,9 +278,10 @@ class StreamDelta:
       调用方永远拿到完整调用，不需要自己拼 JSON 片段）。
     """
 
-    kind: str  # "text" | "reasoning" | "tool_call"
+    kind: str  # "text" | "reasoning" | "tool_call" | "thinking_block"
     text: str = ""
     tool_call: ToolCall | None = None
+    extra: dict = field(default_factory=dict)
 
 
 class LLMProvider(ABC):

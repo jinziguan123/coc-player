@@ -87,13 +87,36 @@ class HousekeepingManager:
         self.tasks: dict[str, asyncio.Task] = {}
         self._reported: weakref.WeakSet[asyncio.Task] = weakref.WeakSet()
 
-    async def drain(self, session_id: str) -> None:
+    async def drain(self, session_id: str, *, timeout: float | None = None) -> bool:
+        """等待该房间的后台收尾完成；``timeout`` 给定时最多等待该秒数，超时后不阻塞前台生成。
+
+        返回 ``True`` 表示后台收尾已排干（或本无在跑任务）；``False`` 表示后台任务仍在运行，
+        前台可先行推进——后台写入端受 ``housekeeping_snapshot.Snapshot`` 乐观校验保护，
+        若前台改动了 ``world_state``，旧快照会自动放弃写回，不会覆盖新局面。
+        """
+        deadline = (time.monotonic() + timeout) if timeout is not None else None
         # 等待期间可能又有新收尾接上（链式），一直等到登记的是已完成任务为止。
         while (task := self.tasks.get(session_id)) is not None:
             if not task.done():
                 try:
                     # 取消等待者不能取消共享收尾，否则下一轮会读取未完成的世界记忆。
-                    await asyncio.shield(task)
+                    if deadline is None:
+                        await asyncio.shield(task)
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            logger.info(
+                                "上一轮后台收尾超过 %.1fs 未完，先放行本轮（后台写回受乐观快照保护）: session=%s",
+                                timeout, session_id,
+                            )
+                            return False
+                        await asyncio.wait_for(asyncio.shield(task), timeout=remaining)
+                except asyncio.TimeoutError:
+                    logger.info(
+                        "上一轮后台收尾超过 %.1fs 未完，先放行本轮（后台写回受乐观快照保护）: session=%s",
+                        timeout, session_id,
+                    )
+                    return False
                 except asyncio.CancelledError:
                     if task.done():
                         # 任务自身被取消（进程关停等），不是等待者被取消。
@@ -105,6 +128,7 @@ class HousekeepingManager:
             if task not in self._reported:
                 self._report(session_id, task)
             self._forget(session_id, task)
+        return True
 
     def _forget(self, session_id: str, task: asyncio.Task) -> None:
         if task.done() and self.tasks.get(session_id) is task:

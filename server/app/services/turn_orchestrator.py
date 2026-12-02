@@ -9,7 +9,7 @@ import httpx
 
 from sqlalchemy.orm import Session
 
-from app.ai import call_budget, turn_planner, usage_tracker
+from app.ai import call_budget, input_guard, turn_planner, usage_tracker
 from app.ai import tools as kp_tools
 from app.ai.agents.kp_agent import KPAgent
 from app.ai.context import build_kp_context
@@ -63,6 +63,7 @@ from app.services import (
     turn_pipeline,
     turn_effects,
     turn_event_order,
+    turn_state_service,
     world_state,
 )
 from app.services.event_protocol import luck_offer_event_id
@@ -202,9 +203,15 @@ _attach_npc_portraits = illustration_service._attach_npc_portraits
 _PORTRAIT_INFLIGHT = illustration_service._PORTRAIT_INFLIGHT
 
 
-async def _drain_housekeeping(session_id: str) -> None:
-    """等待上一轮后台收尾，避免 world_state 并发读改写。"""
-    await _housekeeping_manager.drain(session_id)
+#: 下一回合开头最多等上一轮后台收尾的宽限时长（秒）。超过后先放行玩家，
+#: 后台写回继续由 housekeeping_snapshot 乐观校验防覆盖，避免玩家卡等 30s+。
+HOUSEKEEPING_DRAIN_GRACE_SECONDS = 1.5
+
+
+async def _drain_housekeeping(session_id: str, *, wait_all: bool = False) -> None:
+    """有限等待上一轮后台收尾；超出宽限期直接放行，依靠乐观快照防止旧结果覆盖。"""
+    timeout = None if wait_all else HOUSEKEEPING_DRAIN_GRACE_SECONDS
+    await _housekeeping_manager.drain(session_id, timeout=timeout)
 
 
 def _spawn_housekeeping(session_id: str) -> None:
@@ -406,9 +413,13 @@ async def _run_narration_stage(
     """所有入口共用校验、持久化、重排和 NPC 记忆处理；兼容注入点在编排层保留。"""
     order = event_order if event_order is not None else []
     options = agent_settings.current()
-    # 高风险回合（本轮有明确不可泄露的内容）：整段缓冲到终检完成再放出，牺牲首字延迟换取可拦截。
+    # 高风险回合（本轮有明确不可泄露的内容，或玩家输入触发提示词注入信号）：
+    # 整段缓冲到终检完成再放出，牺牲首字延迟换取可拦截。
     high_risk = bool(
-        options.narration_buffer_high_risk and plan is not None and plan.safety.do_not_reveal
+        options.narration_buffer_high_risk and (
+            (plan is not None and plan.safety.do_not_reveal)
+            or input_guard.detect_injection_signals(turn_inputs)
+        )
     )
     ctx = turn_pipeline.TurnContext(
         session_id, result, turn_pipeline.TurnSpec(
@@ -436,10 +447,15 @@ async def _run_narration_stage(
         if event_order is not None:
             _reorder_turn_events(db, session_id, event_order, base_seq)
 
+    def keep_narration(res) -> bool:
+        if _check_resolved_since(db, session_id, base_seq):
+            return True
+        return _check_request_narration_keep(res)
+
     await turn_pipeline.run(
         ctx, stream, broadcast=lambda chunk: room_hub.broadcast(session_id, chunk),
         validate=validate, persist=persist, after_generate=after_generate,
-        keep=_check_request_narration_keep,
+        keep=keep_narration,
     )
     _record_npc_say_memory(
         db, session_id, game_session, module, result.bubbles,
@@ -611,6 +627,7 @@ async def _run_generation(
         usage_probe=usage_probe,
         npc_guard=_npc_dialogue_guard(db, session_id, game_session, module, llm, player_char),
         pause_sink=_tool_loop_pause_sink(db, session_id),
+        checkpoint_sink=lambda cp: turn_state_service.save_tool_loop_checkpoint(db, session_id, cp),
     )
     await _run_narration_stage(
         db, session_id, game_session, module, player_char, teammates, llm, stream, result,
@@ -744,7 +761,10 @@ async def _run_post_effects(
         await drain(_ensure_planned_combat_damage(db, session_id, player_char, plan))
     # 剧情进度外置：规划器裁定本轮满足的剧情钩子 → 校验后确定性落标志（+ KP 专属事件）。
     if "flags" in allowed:
-        await drain(plot_progress.apply_planned_flags(db, session_id, game_session, module, plan))
+        await drain(plot_progress.apply_planned_flags(
+            db, session_id, game_session, module, plan,
+            on_flags_changed=turn_effects._after_flags_changed,
+        ))
     # 叙事进度记账（放在全部守卫之后：场景守卫可能刚把队伍挪进新场景）：本轮演过的场景
     # 机制点 / 摆到玩家面前的线索 → 确定性写世界记忆，补规划器漏记的那些（详见守卫文档）。
     if "narrated_progress" in allowed:
@@ -943,6 +963,7 @@ async def _run_split_narrations_tool_loop(
             masker_factory=lambda: npc_identity.build_masker(db, session_id, module),
             npc_guard=_npc_dialogue_guard(db, session_id, game_session, module, llm, player_char),
             pause_sink=_tool_loop_pause_sink(db, session_id, group=label),
+            checkpoint_sink=lambda cp: turn_state_service.save_tool_loop_checkpoint(db, session_id, cp),
         )
         await _run_narration_stage(
             db, session_id, game_session, module, player_char, teammates, llm, stream, result,
@@ -1118,8 +1139,9 @@ async def run_chat_generation(session_id: str) -> None:
             db, session_id, exclude_id=game_session.player_character_id,
         )
         get_llm()   # fail-fast：未配置 AI 时在此就近报「请到设置页配置」，不深入半截流程
-        # 新的玩家回合：上一轮没投的门控收益/线索作废，不能被本轮之后的投骰误兑现。
+        # 新的玩家回合：上一轮没投的门控收益/线索及旧工具循环断点作废，不能被本轮误兑现或续跑。
         check_gating.begin_turn(db, game_session)
+        turn_state_service.clear_tool_loop_checkpoint(db, session_id)
 
         # 一阵疯狂计时：本回合开始给在场角色的临时疯狂发作各减 1 回合，到期自动解除并广播恢复。
         for chunk in _tick_madness_recovery(db, session_id, [player_char, *party_others]):
@@ -1443,8 +1465,26 @@ def _check_request_narration_keep(res: list) -> bool:
     return False
 
 
+def _check_resolved_since(db: Session, session_id: str, pre_gen_seq: int) -> bool:
+    """本轮生成期间是否已有技能/对抗检定在服务端直接掷出（暗投 / AI 自动掷骰）。
+
+    这类检定不会挂「待玩家投骰」按钮，骰子在工具循环内已即时落定，后续旁白属于
+    「掷骰后的续写」而非「未投骰前的揣测」，``hold_for_check`` 不应将其丢弃。
+    """
+    for ev in session_service.get_session_events(db, session_id):
+        if int(ev.sequence_num or 0) <= pre_gen_seq:
+            continue
+        if ev.event_type != "dice":
+            continue
+        meta = ev.metadata_ or {}
+        if str(meta.get("skill") or "").upper() == "SAN":
+            continue
+        return True
+    return False
+
+
 #: 申请检定轮旁白被丢弃时一并丢掉的广播类型：旁白正文与（say/[SAY]）台词气泡。
-#: 其余 chunk（检定卡等 loop 内已即时落库的工具事件）照常放出，否则落库与屏幕不一致。
+#: 其余 chunk（检定卡、npc_act 等 loop 内已即时落库的工具事件）照常放出，否则落库与屏幕不一致。
 _NARRATION_CHUNK_TYPES = frozenset({"narration", "dialogue"})
 
 
@@ -1453,6 +1493,9 @@ async def _run_kp_turn_tool_loop(
     llm, messages: list, events: list, party_ids: set,
     *, rules_enabled: bool, module_rag_enabled: bool, location_guard: str,
     hold: bool, pre_gen_seq: int,
+    group: str | None = None,
+    listeners: list[str] | None = None,
+    dice_scope: list[Character] | None = None,
 ) -> None:
     """_run_kp_turn 单场景段的工具循环版：生成 + 指令执行 + 终检润色 + 落库。
 
@@ -1470,7 +1513,7 @@ async def _run_kp_turn_tool_loop(
     res = NarrationResult()
     execute = _build_kp_tool_executor(
         db, session_id, game_session, module, player_char, party_others, llm, res,
-        pre_gen_seq=pre_gen_seq, ruleset=rs,
+        pre_gen_seq=pre_gen_seq, ruleset=rs, dice_scope=dice_scope,
     )
     base_seq = session_service.get_next_sequence_num(db, session_id) - 1
     event_order: list = []
@@ -1478,18 +1521,19 @@ async def _run_kp_turn_tool_loop(
     stream = _run_kp_agent_loop(
         llm, messages, res, execute,
         tools=kp_tools.openai_tool_schemas(exclude=exclude, extra=rs.kp_tools),
-        npcs=_matcher_npcs(module, party_others, game_session), party_names=party_names,
+        npcs=_matcher_npcs(module, party_others, game_session),
+        group_label=group, party_names=party_names,
         event_order=event_order,
         masker_factory=lambda: npc_identity.build_masker(db, session_id, module),
         npc_guard=_npc_dialogue_guard(db, session_id, game_session, module, llm, player_char),
-        pause_sink=_tool_loop_pause_sink(db, session_id),
+        pause_sink=_tool_loop_pause_sink(db, session_id, group=group),
     )
     await _run_narration_stage(
         db, session_id, game_session, module, player_char, party_others, llm, stream, res,
         plan=turn_planner.TurnPlan() if location_guard else None,
         events=events, event_order=event_order, base_seq=base_seq,
         party_names=party_names, turn_inputs=_shown_turn_context(events, party_ids),
-        location_guard=location_guard, hold=hold,
+        location_guard=location_guard, listeners=listeners, group=group, hold=hold,
     )
 
 
@@ -1609,11 +1653,15 @@ async def _run_kp_turn(
         # 与工具循环同一执行器：分头时限定在触发者那一组，产物打上该组标签。
         focus = next((g for g in scene_groups if g["label"] == focus_label), None) if split_mode else None
         by_name = {c.name: c for c in [player_char, *(party_others or [])]}
+        focus_scope = [by_name[n] for n in (focus or {}).get("members") or [] if n in by_name] or None
+        rs = rule_options_service.ruleset(db, game_session)
         execute = _build_kp_tool_executor(
             db, session_id, game_session, module, player_char, party_others, llm, NarrationResult(),
-            pre_gen_seq=pre_gen_seq,
-            dice_scope=[by_name[n] for n in (focus or {}).get("members") or [] if n in by_name] or None,
+            pre_gen_seq=pre_gen_seq, ruleset=rs,
+            dice_scope=focus_scope,
         )
+        continuations: list[str] = []
+        suspended = False
         for call in kp_tool_loop._tool_calls_from_text(cmd):
             outcome = await execute(call)
             for chunk in outcome.chunks:
@@ -1622,6 +1670,40 @@ async def _run_kp_turn(
                     meta["group"] = focus_label
                     chunk = chunk.model_copy(update={"metadata": meta})
                 yield chunk
+            if outcome.suspend:
+                suspended = True
+            elif (outcome.result_text or "").strip():
+                continuations.append(outcome.result_text.strip())
+        # 补挂的检定若是暗投（如心理学）或 AI 自动掷骰，服务端已即时结算（suspend=False），
+        # 不会给玩家弹投骰按钮；必须把暗投结果回灌 KP 续写，否则暗投卡后没有任何叙事。
+        if continuations and not suspended:
+            db.refresh(game_session)
+            cont_events = session_service.get_session_events(db, session_id)
+            module_rag_enabled = getattr(module, "rag_status", "") == "ready"
+            party_ids = {player_char.id} | {t.id for t in (party_others or [])}
+            cont_messages = build_kp_context(
+                game_session, module, player_char, cont_events,
+                teammates=party_others, rules_lookup_enabled=rules_enabled,
+                scene_groups=scene_groups,
+                module_excerpts=_module_excerpts_for_context(
+                    db, module, game_session, cont_events, party_ids,
+                ),
+                module_lookup_enabled=module_rag_enabled,
+                recall_enabled=event_recall.is_enabled(game_session),
+                rule_options_block=rule_options_service.context_block(db, game_session),
+            )
+            if location_guard:
+                cont_messages.append({"role": "system", "content": location_guard})
+            cont_messages.append({"role": "user", "content": "\n\n".join(continuations)})
+            await _run_kp_turn_tool_loop(
+                db, session_id, game_session, module, player_char, party_others,
+                llm, cont_messages, cont_events, party_ids,
+                rules_enabled=rules_enabled, module_rag_enabled=module_rag_enabled,
+                location_guard=location_guard, hold=False, pre_gen_seq=pre_gen_seq,
+                group=focus_label if split_mode else None,
+                listeners=(focus or {}).get("members") if split_mode else None,
+                dice_scope=focus_scope,
+            )
 
     await _run_post_effects(
         db, session_id, game_session, module, player_char, party_others, llm,
@@ -2642,3 +2724,106 @@ _tool_call_from_text = kp_tool_loop._tool_call_from_text
 _plan_check_call = kp_tool_loop._plan_check_call
 _build_kp_tool_executor = kp_tool_loop._build_kp_tool_executor
 _run_kp_agent_loop = kp_tool_loop._run_kp_agent_loop
+
+
+async def run_resume_tool_loop_generation(session_id: str) -> bool:
+    """从 ``turn_state.tool_loop_checkpoint`` 断点续跑被步数/预算暂停的 KP 工具循环。
+
+    返回 True 表示确实存在断点并完成了本次续跑（续跑如再次超限会刷新新断点）；
+    返回 False 表示无可用断点。绝不重放断点之前已执行过的工具副作用。
+    """
+    openai_compat.reset_endpoint_health()
+    async with _timed(session_id, "续跑"):
+        return await _run_resume_tool_loop_generation(session_id)
+
+
+async def _run_resume_tool_loop_generation(session_id: str) -> bool:
+    from app.database import SessionLocal
+
+    db = SessionLocal()
+    try:
+        checkpoint = turn_state_service.get_tool_loop_checkpoint(db, session_id)
+        if not checkpoint or not checkpoint.get("messages"):
+            return False
+        game_session = db.get(GameSession, session_id)
+        if not game_session or not game_session.module_id:
+            turn_state_service.clear_tool_loop_checkpoint(db, session_id)
+            return False
+        module = db.get(Module, game_session.module_id)
+        player_char = db.get(Character, game_session.player_character_id)
+        if not module or not player_char:
+            turn_state_service.clear_tool_loop_checkpoint(db, session_id)
+            return False
+
+        teammates = session_service.get_party_members(
+            db, session_id, exclude_id=game_session.player_character_id,
+        )
+        events = session_service.get_session_events(db, session_id)
+        llm = kp_tool_loop.loop_llm(get_llm())
+        rs = rule_options_service.ruleset(db, game_session)
+        rules_enabled = rulebook_service.has_rulebook(db, module.rule_system)
+        module_rag_enabled = getattr(module, "rag_status", "") == "ready"
+        exclude = set()
+        if not rules_enabled:
+            exclude.add("rule_lookup")
+        if not module_rag_enabled:
+            exclude.add("module_lookup")
+        tools = kp_tools.openai_tool_schemas(exclude=exclude, extra=rs.kp_tools)
+
+        plan_data = checkpoint.get("plan")
+        plan = turn_planner.TurnPlan.model_validate(plan_data) if isinstance(plan_data, dict) else None
+        group_label = checkpoint.get("group") or None
+        party_ids = {player_char.id} | {t.id for t in teammates}
+        party_names = {player_char.name} | {t.name for t in teammates}
+        shown_dialogues = _shown_turn_dialogues(events, party_ids)
+        turn_inputs = _shown_turn_context(events, party_ids)
+        matcher_npcs = _matcher_npcs(module, teammates, game_session)
+        pre_gen_seq = session_service.get_next_sequence_num(db, session_id) - 1
+        base_seq = pre_gen_seq
+        combat_before = bool(combat_service.get_combat(game_session))
+        result = NarrationResult()
+        event_order: list = []
+
+        # 先消费旧断点，只有续跑再次超限时才会由 checkpoint_sink 写回新断点。
+        turn_state_service.clear_tool_loop_checkpoint(db, session_id)
+
+        execute = _build_kp_tool_executor(
+            db, session_id, game_session, module, player_char, teammates, llm, result,
+            ruleset=rs, pre_gen_seq=pre_gen_seq,
+        )
+        stream = _run_kp_agent_loop(
+            llm, list(checkpoint["messages"]), result, execute, tools=tools,
+            npcs=matcher_npcs, group_label=group_label, plan=plan,
+            party_names=party_names, shown_dialogues=shown_dialogues,
+            event_order=event_order,
+            masker_factory=lambda: npc_identity.build_masker(db, session_id, module),
+            npc_guard=_npc_dialogue_guard(db, session_id, game_session, module, llm, player_char),
+            pause_sink=_tool_loop_pause_sink(db, session_id, group=group_label),
+            checkpoint_sink=lambda cp: turn_state_service.save_tool_loop_checkpoint(db, session_id, cp),
+            initial_used_tools=list(checkpoint.get("used_tools") or ()),
+        )
+        await _run_narration_stage(
+            db, session_id, game_session, module, player_char, teammates, llm, stream, result,
+            plan=plan, events=events, event_order=event_order, base_seq=base_seq,
+            party_names=party_names, turn_inputs=turn_inputs, group=group_label,
+        )
+        await _run_post_effects(
+            db, session_id, game_session, module, player_char, teammates, llm,
+            allowed=turn_pipeline.TurnSpec.for_entry("side").effects, plan=plan,
+            pre_gen_seq=pre_gen_seq, combat_before=combat_before,
+        )
+        await _finish_generation(db, session_id, llm)
+        return True
+    except asyncio.CancelledError:
+        logger.info("断点续跑被取消: session=%s", session_id)
+        return False
+    except Exception as exc:
+        if _budget_pause_notice(db, session_id, exc):
+            room_hub.broadcast(session_id, _make_chunk("done"))
+            return False
+        logger.exception("断点续跑失败: session=%s", session_id)
+        _persist_error_notice(db, session_id, _failure_notice(exc))
+        room_hub.broadcast(session_id, _make_chunk("done"))
+        return False
+    finally:
+        db.close()

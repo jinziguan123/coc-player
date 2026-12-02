@@ -1,51 +1,54 @@
 {
-  "modules": 225,
-  "edges": 972,
+  "modules": 246,
+  "edges": 1084,
   "components": [
     {
-      "size": 22,
+      "size": 3,
       "modules": [
-        "app.ai.agents.kp_agent",
-        "app.ai.context",
-        "app.ai.turn_planner",
-        "app.ai.turn_validator",
-        "app.application.movement_plans",
-        "app.services.chat_event_writer",
-        "app.services.check_gating",
+        "app.ai.embedding",
+        "app.ai.embedding_store",
+        "app.ai.reranker"
+      ],
+      "cycle": [
+        {
+          "from": "app.ai.embedding",
+          "to": "app.ai.embedding_store",
+          "file": "app/ai/embedding.py",
+          "line": 283
+        },
+        {
+          "from": "app.ai.embedding_store",
+          "to": "app.ai.embedding",
+          "file": "app/ai/embedding_store.py",
+          "line": 26
+        }
+      ]
+    },
+    {
+      "size": 3,
+      "modules": [
         "app.services.combat_service",
-        "app.services.dice_runtime",
-        "app.services.human_kp_service",
-        "app.services.illustration_service",
-        "app.services.movement",
-        "app.services.navigation_service",
-        "app.services.npc_identity",
-        "app.services.npc_state",
-        "app.services.plot_progress",
         "app.services.session_service",
-        "app.services.style_editor",
-        "app.services.team_turn_service",
-        "app.services.turn_context",
-        "app.services.turn_effects",
         "app.services.turn_state_service"
       ],
       "cycle": [
         {
-          "from": "app.ai.context",
-          "to": "app.services.combat_service",
-          "file": "app/ai/context.py",
-          "line": 47
-        },
-        {
           "from": "app.services.combat_service",
-          "to": "app.services.npc_state",
+          "to": "app.services.session_service",
           "file": "app/services/combat_service.py",
           "line": 23
         },
         {
-          "from": "app.services.npc_state",
-          "to": "app.ai.context",
-          "file": "app/services/npc_state.py",
-          "line": 41
+          "from": "app.services.session_service",
+          "to": "app.services.turn_state_service",
+          "file": "app/services/session_service.py",
+          "line": 55
+        },
+        {
+          "from": "app.services.turn_state_service",
+          "to": "app.services.combat_service",
+          "file": "app/services/turn_state_service.py",
+          "line": 355
         }
       ]
     }

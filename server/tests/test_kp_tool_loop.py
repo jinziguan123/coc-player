@@ -1168,6 +1168,76 @@ def test_kp_turn_requested_check_fallback_when_model_only_narrates(db_factory, m
     assert [n.content for n in narrs] == ["书架静静立着。"]
 
 
+def test_kp_turn_requested_blind_check_fallback_continues_narration(db_factory, monkeypatch):
+    """申请心理学（强制暗投）但 KP 漏调 dice_check 并写了长旁白：
+    1) 未掷骰前的长揣测旁白被丢弃；
+    2) 后置兜底补掷暗投并广播暗投卡；
+    3) 暗投结果回灌 KP 续写，续写旁白正常广播并落库（不会停在暗投卡后无内容）。"""
+    speculation = "风把草叶压下去，又松开。青年答完话，把手插回袖口，目光没有挪开。" * 2
+    after_blind = "他答得太快，嘴角那点礼貌的弧度却僵了一瞬，显然对夜里的活动有所隐瞒，并没有把实话说全。" * 2
+    llm = _FakeToolLLM([
+        [_text(speculation)],
+        [_text(after_blind)],
+    ])
+    sent = _kp_turn_runtime(monkeypatch, db_factory, llm, True)
+    db = db_factory()
+    session_id, session, module, hero = _seed(db)
+    hero.skills = {**(hero.skills or {}), "心理学": 60}
+    db.commit()
+
+    asyncio.run(chat_service._run_kp_turn(
+        db, session_id, session, module, hero, [], "申请心理学",
+        requested_check=(hero, "心理学"), focus_member=hero.name, split_aware=True,
+    ))
+
+    assert len(llm.calls) == 2
+    # 第二次调用（暗投续写）收到了暗投结果提示
+    cont_user_msgs = [m["content"] for m in llm.calls[1]["messages"] if m.get("role") == "user"]
+    assert cont_user_msgs and "暗投" in cont_user_msgs[-1] and "心理学" in cont_user_msgs[-1]
+
+    evs = session_service.get_session_events(db_factory(), session_id)
+    dice_evs = [e for e in evs if e.event_type == "dice" and (e.metadata_ or {}).get("blind")]
+    assert len(dice_evs) == 1
+    narrs = [e.content for e in evs if e.event_type == "narration"]
+    assert narrs == [after_blind]
+
+    # 广播顺序：先暗投卡，后续写旁白；未掷骰前的揣测不广播
+    sent_types = [getattr(c, "type", None) for c in sent]
+    assert "dice" in sent_types and "narration" in sent_types
+    assert sent_types.index("dice") < sent_types.index("narration")
+    sent_narr = "".join(getattr(c, "content", "") for c in sent if getattr(c, "type", None) == "narration")
+    assert sent_narr == after_blind
+
+
+def test_kp_turn_requested_blind_check_via_tool_keeps_post_roll_narration(db_factory, monkeypatch):
+    """申请心理学（强制暗投）且 KP 主动在循环内调 dice_check 并续写长旁白：
+    骰子在循环内已即时落定，hold_for_check 不应把暗投后的长旁白当成未定揣测丢弃，也不触发重复补掷。"""
+    after_blind = "他说话时指节微微收紧，眼神从木牌方向很快收回，你能感觉到他正在刻意绕开真正的原因。" * 2
+    llm = _FakeToolLLM([
+        [_call("dice_check", {"skill": "心理学", "difficulty": "normal", "chars": "伊芙琳"})],
+        [_text(after_blind)],
+    ])
+    sent = _kp_turn_runtime(monkeypatch, db_factory, llm, True)
+    db = db_factory()
+    session_id, session, module, hero = _seed(db)
+    hero.skills = {**(hero.skills or {}), "心理学": 60}
+    db.commit()
+
+    asyncio.run(chat_service._run_kp_turn(
+        db, session_id, session, module, hero, [], "申请心理学",
+        requested_check=(hero, "心理学"), focus_member=hero.name, split_aware=True,
+    ))
+
+    assert len(llm.calls) == 2
+    evs = session_service.get_session_events(db_factory(), session_id)
+    dice_evs = [e for e in evs if e.event_type == "dice" and (e.metadata_ or {}).get("blind")]
+    assert len(dice_evs) == 1
+    narrs = [e.content for e in evs if e.event_type == "narration"]
+    assert narrs == [after_blind]
+    sent_narr = "".join(getattr(c, "content", "") for c in sent if getattr(c, "type", None) == "narration")
+    assert sent_narr == after_blind
+
+
 def test_kp_turn_loop_keeps_sanity_guard(db_factory, monkeypatch):
     """检定成功续写（sanity_guard）走 loop 时，叙事后补跑 planner → 确定性补发 SAN 仍生效。"""
     from app.ai.turn_planner import SanityPolicy

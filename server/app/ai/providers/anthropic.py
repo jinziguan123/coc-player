@@ -1,17 +1,33 @@
 """Anthropic Messages API Provider"""
 
+import asyncio
 import json
 import logging
 from collections.abc import AsyncIterator
 
 import httpx
 
-from app.ai import call_budget
-
-from app.ai import usage_tracker
+from app.ai import call_budget, usage_tracker
 from app.ai.provider import (
-    CACHE_BLOCKS_KEY, CACHE_BREAK_KEY, LLMProvider, StreamDelta, ToolCall, clean_headers,
-    iter_sse_data_lines, strip_provider_keys,
+    CACHE_BLOCKS_KEY,
+    CACHE_BREAK_KEY,
+    CONNECT_DOWN_TTL,
+    CONNECT_ERRORS,
+    DOWN_HINT,
+    LLMProvider,
+    StreamDelta,
+    THINKING_BLOCKS_KEY,
+    TRANSIENT_ERRORS,
+    ToolCall,
+    clean_headers,
+    endpoint_is_down,
+    get_shared_http_client,
+    http_error_detail,
+    is_retryable_status,
+    iter_sse_data_lines,
+    mark_endpoint_down,
+    retry_delay_seconds,
+    strip_provider_keys,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,18 +49,19 @@ def tools_to_anthropic(tools: list[dict]) -> list[dict]:
 def messages_to_anthropic(messages: list[dict]) -> list[dict]:
     """把统一（OpenAI 风格）的对话消息翻译成 Anthropic 格式。
 
-    - assistant 带 tool_calls → assistant content 里的 tool_use 块（附原文本）；
+    - assistant 带 tool_calls（或扩展思考块）→ assistant content 里的 thinking/text/tool_use 块；
     - role="tool"（工具结果）→ user content 里的 tool_result 块；
     - 其余消息原样透传（system 已由调用方剥离）。
     """
     out: list[dict] = []
     for msg in messages:
         role = msg.get("role")
-        if role == "assistant" and msg.get("tool_calls"):
-            content: list[dict] = []
+        thinking_blocks = list(msg.get(THINKING_BLOCKS_KEY) or [])
+        if role == "assistant" and (msg.get("tool_calls") or thinking_blocks):
+            content: list[dict] = [dict(b) for b in thinking_blocks if isinstance(b, dict)]
             if msg.get("content"):
                 content.append({"type": "text", "text": msg["content"]})
-            for call in msg["tool_calls"]:
+            for call in msg.get("tool_calls") or []:
                 fn = call.get("function") or {}
                 try:
                     args = json.loads(fn.get("arguments") or "{}")
@@ -67,7 +84,8 @@ def messages_to_anthropic(messages: list[dict]) -> list[dict]:
                 }],
             })
         else:
-            out.append(msg)
+            cleaned = {k: v for k, v in msg.items() if k != THINKING_BLOCKS_KEY} if THINKING_BLOCKS_KEY in msg else msg
+            out.append(cleaned)
     return out
 
 
@@ -86,6 +104,32 @@ def _with_cache_break(msg: dict) -> dict:
     return msg
 
 
+def _apply_json_response_format(
+    system_blocks: list[dict] | None, response_format: dict | None,
+) -> list[dict] | None:
+    """Anthropic 无原生 OpenAI response_format 字段：在系统块尾部附加严格 JSON 约束。"""
+    if not isinstance(response_format, dict):
+        return system_blocks
+    rtype = response_format.get("type")
+    if rtype == "json_object":
+        instruction = (
+            "输出格式硬约束：只输出一个合法 JSON object，不要 Markdown 代码围栏，不要前后解释文字。"
+        )
+    elif rtype == "json_schema":
+        schema = (response_format.get("json_schema") or {}).get("schema")
+        schema_str = json.dumps(schema, ensure_ascii=False) if isinstance(schema, dict) else ""
+        instruction = (
+            "输出格式硬约束：只输出一个严格符合下方 JSON Schema 的 JSON object，"
+            "不要 Markdown 代码围栏，不要前后解释文字。"
+            + (f"\nSchema: {schema_str}" if schema_str else "")
+        )
+    else:
+        return system_blocks
+    blocks = list(system_blocks or [])
+    blocks.append({"type": "text", "text": instruction})
+    return blocks
+
+
 class AnthropicProvider(LLMProvider):
     """Anthropic Messages API 实现"""
 
@@ -99,7 +143,7 @@ class AnthropicProvider(LLMProvider):
         self.model = model
         self._api_key = api_key
         self._extra_headers = clean_headers(extra_headers)
-        self._client = httpx.AsyncClient(timeout=120.0)
+        self._client = get_shared_http_client(timeout=120.0)
         base = base_url.rstrip("/") if base_url else "https://api.anthropic.com"
         self._api_url = f"{base}/v1/messages"
         self.last_usage: dict | None = None
@@ -140,7 +184,7 @@ class AnthropicProvider(LLMProvider):
         }
 
     def _split_system(
-        self, messages: list[dict],
+        self, messages: list[dict], *, keep_thinking_blocks: bool = False,
     ) -> tuple[list[dict] | None, list[dict]]:
         """把**开头连续**的 system 消息拆成 Anthropic 的 system blocks。
 
@@ -178,7 +222,13 @@ class AnthropicProvider(LLMProvider):
             in_leading_system = False
             rest.append(msg)
         rest = [_with_cache_break(m) if m.get(CACHE_BREAK_KEY) else m for m in rest]
-        rest = strip_provider_keys(rest)
+        if keep_thinking_blocks:
+            rest = [
+                {k: v for k, v in m.items() if k not in (CACHE_BLOCKS_KEY, CACHE_BREAK_KEY)}
+                for m in rest
+            ]
+        else:
+            rest = strip_provider_keys(rest)
 
         if not system_blocks:
             return None, rest
@@ -188,6 +238,63 @@ class AnthropicProvider(LLMProvider):
         for block in system_blocks[:2]:
             block["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
         return system_blocks, rest
+
+    async def _iter_stream_events(
+        self, payload: dict, produced: list[bool], *, timeout: float | None = None,
+    ) -> AsyncIterator[dict]:
+        """流式请求 Anthropic SSE，具备端点熔断与首个可见输出前的 429/5xx/断连重试。"""
+        if endpoint_is_down(self._api_url):
+            raise httpx.ConnectError(DOWN_HINT)
+        last_exc: Exception | None = None
+        kwargs = {"timeout": timeout} if timeout is not None else {}
+        for attempt in range(3):
+            try:
+                async with self._client.stream(
+                    "POST", self._api_url, headers=self._headers(), json=payload, **kwargs,
+                ) as resp:
+                    if getattr(resp, "status_code", 200) >= 400:
+                        try:
+                            await resp.aread()
+                        except Exception:
+                            pass
+                    resp.raise_for_status()
+                    async for line in iter_sse_data_lines(resp, self._api_url):
+                        data_str = line[6:]
+                        if data_str.strip() == "[DONE]":
+                            return
+                        try:
+                            chunk = json.loads(data_str)
+                        except json.JSONDecodeError:
+                            continue
+                        yield chunk
+                return
+            except CONNECT_ERRORS as e:
+                mark_endpoint_down(self._api_url)
+                logger.warning(
+                    "连不上 Anthropic 模型服务（%.0fs 内不再尝试）：%s", CONNECT_DOWN_TTL, e,
+                )
+                raise
+            except TRANSIENT_ERRORS as e:
+                if produced[0]:
+                    raise
+                last_exc = e
+                delay = retry_delay_seconds(attempt)
+                logger.warning("Anthropic 流式传输中断（未产出可见内容），重试 %d/3：%s", attempt + 1, e)
+            except httpx.HTTPStatusError as e:
+                detail = http_error_detail(e)
+                if detail:
+                    logger.error("Anthropic 请求被拒绝：HTTP %s：%s", e.response.status_code, detail)
+                if not is_retryable_status(e.response.status_code) or produced[0]:
+                    raise
+                last_exc = e
+                delay = retry_delay_seconds(attempt, response=e.response)
+                logger.warning(
+                    "Anthropic HTTP %s（未产出可见内容），%.1fs 后重试 %d/3",
+                    e.response.status_code, delay, attempt + 1,
+                )
+            if attempt < 2:
+                await asyncio.sleep(delay)
+        raise last_exc  # type: ignore[misc]
 
     async def complete(
         self,
@@ -199,6 +306,7 @@ class AnthropicProvider(LLMProvider):
     ) -> str:
         call_budget.reserve()
         system_blocks, user_messages = self._split_system(messages)
+        system_blocks = _apply_json_response_format(system_blocks, response_format)
         payload: dict = {
             "model": self.model,
             "messages": user_messages,
@@ -206,18 +314,38 @@ class AnthropicProvider(LLMProvider):
             # Anthropic 强制要求 max_tokens，无法省略；未指定时给一个宽松上限（仅为
             # 输出天花板，不按上限计费），避免对正常生成造成限制。
             "max_tokens": max_tokens if max_tokens is not None else 8192,
+            # 与 OpenAICompatProvider.complete 同口径：内部走流式，避免长 JSON 撞非流式读超时。
+            "stream": True,
         }
         if system_blocks:
             payload["system"] = system_blocks
 
-        resp = await self._client.post(
-            self._api_url, headers=self._headers(), json=payload,
+        parts: list[str] = []
+        u_start: dict = {}
+        u_out = 0
+        produced = [False]
+        async for chunk in self._iter_stream_events(payload, produced, timeout=timeout):
+            event_type = chunk.get("type", "")
+            if event_type == "message_start":
+                u_start = ((chunk.get("message") or {}).get("usage") or {}) or u_start
+            elif event_type == "message_delta":
+                u_out = (chunk.get("usage") or {}).get("output_tokens") or u_out
+            elif event_type == "content_block_delta":
+                delta = chunk.get("delta") or {}
+                if delta.get("type") in (None, "", "text_delta"):
+                    text = delta.get("text", "")
+                    if text:
+                        produced[0] = True
+                        parts.append(text)
+            elif event_type == "message_stop":
+                self._set_usage({**u_start, "output_tokens": u_out})
+                break
+        result = "".join(parts)
+        usage_tracker.record_llm_io(
+            model=self.model, messages=messages, response=result,
+            usage=self.last_usage, kind="complete",
         )
-        resp.raise_for_status()
-        data = resp.json()
-        self._set_usage(data.get("usage"))
-        # Anthropic 返回格式: {"content": [{"type": "text", "text": "..."}]}
-        return data["content"][0]["text"]
+        return result
 
     def supports_vision(self) -> bool:
         return True  # Claude 3+ 系列均支持视觉
@@ -236,11 +364,28 @@ class AnthropicProvider(LLMProvider):
             "max_tokens": max_tokens or 4096,
             "temperature": 0.4,
             "messages": [{"role": "user", "content": content}],
+            "stream": True,
         }
-        resp = await self._client.post(self._api_url, headers=self._headers(), json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-        return "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text")
+        parts: list[str] = []
+        u_start: dict = {}
+        u_out = 0
+        produced = [False]
+        async for chunk in self._iter_stream_events(payload, produced, timeout=timeout):
+            event_type = chunk.get("type", "")
+            if event_type == "message_start":
+                u_start = ((chunk.get("message") or {}).get("usage") or {}) or u_start
+            elif event_type == "message_delta":
+                u_out = (chunk.get("usage") or {}).get("output_tokens") or u_out
+            elif event_type == "content_block_delta":
+                delta = chunk.get("delta") or {}
+                text = delta.get("text", "")
+                if text:
+                    produced[0] = True
+                    parts.append(text)
+            elif event_type == "message_stop":
+                self._set_usage({**u_start, "output_tokens": u_out})
+                break
+        return "".join(parts)
 
     def supports_tools(self) -> bool:
         return True
@@ -253,7 +398,7 @@ class AnthropicProvider(LLMProvider):
         max_tokens: int | None = None,
     ) -> AsyncIterator[StreamDelta]:
         call_budget.reserve()
-        system_blocks, user_messages = self._split_system(messages)
+        system_blocks, user_messages = self._split_system(messages, keep_thinking_blocks=True)
         payload: dict = {
             "model": self.model,
             "messages": messages_to_anthropic(user_messages),
@@ -266,25 +411,17 @@ class AnthropicProvider(LLMProvider):
         if tools:
             payload["tools"] = tools_to_anthropic(tools)
 
-        # tool_use 块的聚合状态：content_block_start 记 id/name，input_json_delta 累积
-        # partial_json，content_block_stop 时产出完整调用。
-        pending: dict | None = None
-        # 保留 message_start 的整个 usage：除 input_tokens 外还带缓存读写量，
-        # 只摘一个字段会让流式路径（主叙事都走这条）永远看不到缓存命中。
+        # tool_use / thinking / redacted_thinking 块的聚合状态
+        pending_tool: dict | None = None
+        pending_thinking: dict | None = None
         u_start: dict = {}
         u_out = 0
-        async with self._client.stream(
-            "POST", self._api_url, headers=self._headers(), json=payload,
-        ) as resp:
-            resp.raise_for_status()
-            async for line in iter_sse_data_lines(resp, self._api_url):
-                data_str = line[6:]
-                if data_str.strip() == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+        produced = [False]
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        emitted_calls: list[ToolCall] = []
+        try:
+            async for chunk in self._iter_stream_events(payload, produced):
                 event_type = chunk.get("type", "")
                 if event_type == "message_start":
                     u_start = ((chunk.get("message") or {}).get("usage") or {}) or u_start
@@ -292,35 +429,70 @@ class AnthropicProvider(LLMProvider):
                     u_out = (chunk.get("usage") or {}).get("output_tokens") or u_out
                 if event_type == "content_block_start":
                     block = chunk.get("content_block") or {}
-                    if block.get("type") == "tool_use":
-                        pending = {
+                    btype = block.get("type")
+                    if btype == "tool_use":
+                        pending_tool = {
                             "id": block.get("id", ""),
                             "name": block.get("name", ""),
                             "json": "",
                         }
+                    elif btype == "thinking":
+                        pending_thinking = {
+                            "type": "thinking",
+                            "thinking": str(block.get("thinking") or ""),
+                            "signature": str(block.get("signature") or ""),
+                        }
+                    elif btype == "redacted_thinking":
+                        pending_thinking = {
+                            "type": "redacted_thinking",
+                            "data": str(block.get("data") or ""),
+                        }
                 elif event_type == "content_block_delta":
                     delta = chunk.get("delta") or {}
-                    if delta.get("type") == "input_json_delta" and pending is not None:
-                        pending["json"] += delta.get("partial_json", "")
+                    dtype = delta.get("type")
+                    if dtype == "input_json_delta" and pending_tool is not None:
+                        pending_tool["json"] += delta.get("partial_json", "")
+                    elif dtype == "thinking_delta" and pending_thinking is not None:
+                        piece = delta.get("thinking", "")
+                        if piece:
+                            pending_thinking["thinking"] += piece
+                            reasoning_parts.append(piece)
+                            yield StreamDelta(kind="reasoning", text=piece)
+                    elif dtype == "signature_delta" and pending_thinking is not None:
+                        pending_thinking["signature"] += delta.get("signature", "")
                     else:
                         text = delta.get("text", "")
                         if text:
+                            produced[0] = True
+                            text_parts.append(text)
                             yield StreamDelta(kind="text", text=text)
-                elif event_type == "content_block_stop" and pending is not None:
-                    try:
-                        args = json.loads(pending["json"]) if pending["json"] else {}
-                        if not isinstance(args, dict):
+                elif event_type == "content_block_stop":
+                    if pending_tool is not None:
+                        try:
+                            args = json.loads(pending_tool["json"]) if pending_tool["json"] else {}
+                            if not isinstance(args, dict):
+                                args = {}
+                        except json.JSONDecodeError:
+                            logger.warning("工具调用参数 JSON 解析失败: %s", pending_tool["json"][:200])
                             args = {}
-                    except json.JSONDecodeError:
-                        logger.warning("工具调用参数 JSON 解析失败: %s", pending["json"][:200])
-                        args = {}
-                    yield StreamDelta(kind="tool_call", tool_call=ToolCall(
-                        id=pending["id"], name=pending["name"], arguments=args,
-                    ))
-                    pending = None
+                        call = ToolCall(id=pending_tool["id"], name=pending_tool["name"], arguments=args)
+                        produced[0] = True
+                        emitted_calls.append(call)
+                        yield StreamDelta(kind="tool_call", tool_call=call)
+                        pending_tool = None
+                    elif pending_thinking is not None:
+                        yield StreamDelta(kind="thinking_block", extra=pending_thinking)
+                        pending_thinking = None
                 elif event_type == "message_stop":
                     self._set_usage({**u_start, "output_tokens": u_out})
                     break
+        finally:
+            if text_parts or emitted_calls or reasoning_parts:
+                usage_tracker.record_llm_io(
+                    model=self.model, messages=messages,
+                    response="".join(text_parts), reasoning="".join(reasoning_parts),
+                    tool_calls=emitted_calls, usage=self.last_usage, kind="stream_chat",
+                )
 
     async def stream(
         self,
@@ -340,22 +512,12 @@ class AnthropicProvider(LLMProvider):
         if system_blocks:
             payload["system"] = system_blocks
 
-        # 保留 message_start 的整个 usage：除 input_tokens 外还带缓存读写量，
-        # 只摘一个字段会让流式路径（主叙事都走这条）永远看不到缓存命中。
         u_start: dict = {}
         u_out = 0
-        async with self._client.stream(
-            "POST", self._api_url, headers=self._headers(), json=payload,
-        ) as resp:
-            resp.raise_for_status()
-            async for line in iter_sse_data_lines(resp, self._api_url):
-                data_str = line[6:]
-                if data_str.strip() == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
+        produced = [False]
+        text_parts: list[str] = []
+        try:
+            async for chunk in self._iter_stream_events(payload, produced):
                 event_type = chunk.get("type", "")
                 if event_type == "message_start":
                     u_start = ((chunk.get("message") or {}).get("usage") or {}) or u_start
@@ -365,7 +527,15 @@ class AnthropicProvider(LLMProvider):
                     delta = chunk.get("delta", {})
                     text = delta.get("text", "")
                     if text:
+                        produced[0] = True
+                        text_parts.append(text)
                         yield text
                 elif event_type == "message_stop":
                     self._set_usage({**u_start, "output_tokens": u_out})
                     break
+        finally:
+            if text_parts:
+                usage_tracker.record_llm_io(
+                    model=self.model, messages=messages, response="".join(text_parts),
+                    usage=self.last_usage, kind="stream",
+                )

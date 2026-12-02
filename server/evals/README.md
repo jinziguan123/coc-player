@@ -29,6 +29,10 @@
 
 # 3. 对比两次运行
 .venv/bin/python -m evals.compare results/<旧>.json results/<新>.json
+
+# 4. 多轮带库动态演化评测（真实 SQLite + 工具循环/记忆自检/注入防护/冲突裁决）
+.venv/bin/python -m evals.multi_turn --offline            # 免费、确定性多轮套件
+.venv/bin/python -m evals.multi_turn --live --turns 5     # 真模型 + 模拟玩家多轮演进
 ```
 
 ## 切点怎么选

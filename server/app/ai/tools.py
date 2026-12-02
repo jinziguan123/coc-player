@@ -494,6 +494,107 @@ TOOLS_BY_NAME: dict[str, ToolSpec] = {spec.name: spec for spec in REGISTRY}
 TAG_TO_TOOL: dict[str, str] = {spec.tag: spec.name for spec in REGISTRY}
 
 
+def validate_tool_arguments(
+    parameters: dict | None,
+    arguments: dict | None,
+    *,
+    enforce_required: bool = False,
+) -> tuple[dict, str | None]:
+    """按 JSON Schema（ToolSpec.parameters）校验并轻度归一工具参数。
+
+    返回 ``(normalized_args, error_message)``：
+    - 校验通过时 ``error_message`` 为 ``None``；
+    - 校验失败时返回清晰中文原因，供执行器直接回注给模型自纠错，避免脏类型穿透到领域服务。
+
+    为兼容文本指令适配层（所有参数起初都是字符串），对 ``integer`` / ``number`` / ``boolean``
+    做确定性字符串转换；不接受 ``bool`` 冒充 ``integer``。
+    """
+    raw = dict(arguments) if isinstance(arguments, dict) else {}
+    schema = parameters if isinstance(parameters, dict) else {}
+    props = schema.get("properties") if isinstance(schema.get("properties"), dict) else {}
+    normalized: dict = {}
+
+    for key, val in raw.items():
+        if val is None:
+            continue
+        prop = props.get(key) if isinstance(props.get(key), dict) else None
+        if prop is None:
+            normalized[key] = val
+            continue
+        ptype = prop.get("type")
+        if ptype == "integer":
+            if isinstance(val, bool):
+                return raw, f"参数 {key} 必须是整数，不能是布尔值。"
+            if isinstance(val, int):
+                coerced = val
+            elif isinstance(val, float) and val.is_integer():
+                coerced = int(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                if not s:
+                    continue
+                try:
+                    coerced = int(s)
+                except ValueError:
+                    return raw, f"参数 {key} 必须是整数，收到无效值：{val!r}。"
+            else:
+                return raw, f"参数 {key} 必须是整数，收到无效值：{val!r}。"
+            val = coerced
+        elif ptype == "number":
+            if isinstance(val, bool):
+                return raw, f"参数 {key} 必须是数字，不能是布尔值。"
+            if isinstance(val, (int, float)):
+                val = float(val)
+            elif isinstance(val, str):
+                s = val.strip()
+                if not s:
+                    continue
+                try:
+                    val = float(s)
+                except ValueError:
+                    return raw, f"参数 {key} 必须是数字，收到无效值：{val!r}。"
+            else:
+                return raw, f"参数 {key} 必须是数字，收到无效值：{val!r}。"
+        elif ptype == "boolean":
+            if isinstance(val, bool):
+                pass
+            elif isinstance(val, str):
+                low = val.strip().lower()
+                if low in ("true", "1", "yes"):
+                    val = True
+                elif low in ("false", "0", "no"):
+                    val = False
+                else:
+                    return raw, f"参数 {key} 必须是布尔值，收到无效值：{val!r}。"
+            else:
+                return raw, f"参数 {key} 必须是布尔值，收到无效值：{val!r}。"
+        elif ptype == "string":
+            if isinstance(val, (dict, list)):
+                return raw, f"参数 {key} 必须是字符串，不能是对象或列表。"
+            val = str(val).strip()
+            if not val:
+                normalized[key] = ""
+                continue
+
+        allowed = prop.get("enum")
+        if isinstance(allowed, list) and allowed:
+            if val not in allowed:
+                opts = " / ".join(str(x) for x in allowed)
+                return raw, f"参数 {key} 只能是 {opts}，收到无效值：{val!r}。"
+
+        normalized[key] = val
+
+    if enforce_required:
+        missing = [
+            req for req in (schema.get("required") or [])
+            if req not in normalized or normalized[req] == ""
+        ]
+        if missing:
+            return normalized, f"参数缺失：{'、'.join(missing)} 为必填。"
+
+    return normalized, None
+
+
 def openai_schema(spec: ToolSpec) -> dict:
     """单条注册项 → OpenAI function schema。"""
     return {

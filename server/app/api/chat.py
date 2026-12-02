@@ -42,6 +42,7 @@ from app.services.turn_orchestrator import (
     run_check_request_generation,
     run_luck_decision,
     run_regenerate_generation,
+    run_resume_tool_loop_generation,
     run_roll_generation,
     run_travel_generation,
 )
@@ -716,3 +717,29 @@ async def travel(
         session_id, run_travel_generation(session_id, actor.id, scene_id, via=via),
     )
     return {"ok": True}
+
+
+@router.post("/{session_id}/resume-tool-loop")
+@limiter.limit(rate_limit.AI_TRIGGER_LIMIT, exempt_when=rate_limit.exempt_local)
+def resume_tool_loop(
+    request: Request,  # noqa: ARG001 — slowapi 要求端点显式声明才能取到请求
+    session_id: str,
+    db: Session = Depends(get_db),
+    token: str | None = Depends(player_token),
+):
+    """从上次因步数/预算暂停保存的断点继续执行工具循环，不重复执行已完成工具。"""
+    game_session, _ = require_session_actor(db, session_id, token)
+    if game_session.kp_mode == "human":
+        raise HTTPException(status_code=400, detail="真人 KP 模式无 AI 工具循环断点")
+    if generation_manager.is_generating(session_id):
+        raise HTTPException(status_code=409, detail="KP 正在叙事，请稍候")
+    from app.services import turn_state_service
+
+    if not turn_state_service.get_tool_loop_checkpoint(db, session_id):
+        raise HTTPException(status_code=404, detail="当前没有可续跑的工具循环断点")
+    generation_manager.start(
+        session_id,
+        run_resume_tool_loop_generation(session_id),
+        prelude=[_make_chunk("generating")],
+    )
+    return {"status": "resuming"}

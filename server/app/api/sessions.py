@@ -845,17 +845,35 @@ def get_intent_history(
 def get_agent_traces(
     session_id: str,
     limit: int = Query(100, ge=1, le=500),
+    include_detail: bool = Query(False),
     db: Session = Depends(get_db),
     token: str | None = Depends(player_token),
 ):
-    """KP 面板的 Agent 调用轨迹；仅房主可见。"""
+    """KP 面板的 Agent 调用轨迹；仅房主可见。``include_detail=true`` 返回含 I/O 快照的详情。"""
     _require_kp_or_host(db, session_id, token)
     from app.services.agent_trace import list_for_session, usage_summary
 
     return {
-        "items": list_for_session(db, session_id, limit=limit),
+        "items": list_for_session(db, session_id, limit=limit, include_detail=include_detail),
         "summary": usage_summary(db, session_id),
     }
+
+
+@router.get("/{session_id}/agent-traces/{trace_id}")
+def get_agent_trace_detail(
+    session_id: str,
+    trace_id: str,
+    db: Session = Depends(get_db),
+    token: str | None = Depends(player_token),
+):
+    """单条 Agent 轨迹的完整 I/O 详情（提示词、模型输出、工具调用入参与返回）；仅房主可见。"""
+    _require_kp_or_host(db, session_id, token)
+    from app.services.agent_trace import get_detail
+
+    item = get_detail(db, session_id, trace_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="轨迹不存在")
+    return item
 
 
 @router.get("/{session_id}/events")

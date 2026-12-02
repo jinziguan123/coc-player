@@ -20,7 +20,43 @@ from app.services.event_store import get_session_events
 #: 读取时据此把它们与 pending_checks 等区分开。
 _EPHEMERAL_TURN_STATE_KEYS = frozenset({
     "pending_checks", "pending_item_gains", "item_delta_keys", "pending_luck", "san_turn",
+    "tool_loop_checkpoint",
 })
+
+
+def save_tool_loop_checkpoint(db: Session, session_id: str, checkpoint: dict) -> None:
+    """保存工具循环暂停时的断点（步数耗尽或预算耗尽），供后续从第 k 步断点续跑。"""
+    session = db.get(GameSession, session_id)
+    if not session:
+        return
+    ts = dict(session.turn_state or {})
+    ts["tool_loop_checkpoint"] = dict(checkpoint)
+    session.turn_state = ts
+    flag_modified(session, "turn_state")
+    db.commit()
+
+
+def get_tool_loop_checkpoint(db: Session, session_id: str) -> dict | None:
+    """读取上次暂停的工具循环断点；没有则返回 None。"""
+    session = db.get(GameSession, session_id)
+    if not session:
+        return None
+    cp = (session.turn_state or {}).get("tool_loop_checkpoint")
+    return dict(cp) if isinstance(cp, dict) else None
+
+
+def clear_tool_loop_checkpoint(db: Session, session_id: str) -> None:
+    """清除工具循环断点（新回合开始、续跑完成或重新生成时调用）。"""
+    session = db.get(GameSession, session_id)
+    if not session:
+        return
+    ts = dict(session.turn_state or {})
+    if "tool_loop_checkpoint" not in ts:
+        return
+    ts.pop("tool_loop_checkpoint", None)
+    session.turn_state = ts
+    flag_modified(session, "turn_state")
+    db.commit()
 
 
 def _human_participants(db: Session, session_id: str) -> list[SessionParticipant]:
@@ -316,7 +352,7 @@ def rollback_last_kp_output(db: Session, session_id: str) -> int:
 
 def _undo_state_changes(db: Session, session_id: str, ledger: list[dict]) -> None:
     """按撤销台账逆序复原角色卡：同一角色多次扣血时，最终落在最早那条之前的状态。"""
-    from app.services import turn_effects   # 惰性：turn_effects 经 session_service 反向依赖本模块
+    from app.services import combat_service
 
     touched: dict[str, Character] = {}
     for undo in reversed(ledger):
@@ -340,7 +376,7 @@ def _undo_state_changes(db: Session, session_id: str, ledger: list[dict]) -> Non
         touched[char.id] = char
     db.commit()
     for char in touched.values():   # 进行中的战斗态也跟着复原，不然棋盘上的人还是扣过血的
-        turn_effects._sync_combatant_hp(db, session_id, char)
+        combat_service.sync_combatant_hp(db, session_id, char)
 def human_character_ids(db: Session, session_id: str) -> set[str]:
     """本会话所有真人席位的角色 id（回合确认制里需要逐个确认推进的主体）。"""
     return {p.character_id for p in _human_participants(db, session_id)}

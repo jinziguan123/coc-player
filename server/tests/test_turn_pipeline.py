@@ -69,6 +69,8 @@ def test_拒绝长检定旁白仍保留已结算工具卡():
 
     async def stream():
         yield make_chunk("narration", result.narration)
+        yield make_chunk("dialogue", "未落库的 say 台词")
+        yield make_chunk("dialogue", "已落库的 npc_act 台词", event_id="ev-npc-1")
         yield make_chunk("check_request", "请投骰")
 
     async def validate():
@@ -76,7 +78,7 @@ def test_拒绝长检定旁白仍保留已结算工具卡():
 
     asyncio.run(run(ctx, stream(), broadcast=shown.append, validate=validate,
                     persist=lambda: None, keep=lambda _: False))
-    assert [e.type for e in shown] == ["check_request"]
+    assert [(e.type, e.id) for e in shown] == [("dialogue", "ev-npc-1"), ("check_request", None)]
 
 
 @pytest.mark.parametrize("failure", ["stream", "cancel"])

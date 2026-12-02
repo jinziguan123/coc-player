@@ -58,6 +58,126 @@ _session: contextvars.ContextVar[str | None] = contextvars.ContextVar(
 #: 顶层生成路径的名字（「开场」「投骰」「重新生成」…），拼进轨迹的 stage 里，
 #: 面板上一眼看出「这次主叙事是哪条路径上的」。
 _phase: contextvars.ContextVar[str] = contextvars.ContextVar("llm_usage_phase", default="")
+#: 当前轨迹段的 I/O 采样槽（由 agent_trace 在开启全量轨迹捕获时挂入；默认 None 零开销）。
+_io_sink: contextvars.ContextVar[list | None] = contextvars.ContextVar("llm_io_sink", default=None)
+
+#: 单条输入消息 / 单次响应在轨迹快照中的最大字符数（避免整本规则书把 SQLite 撑爆）。
+_TRACE_MSG_MAX_CHARS = 4000
+_TRACE_RESP_MAX_CHARS = 12000
+_TRACE_MAX_RECORDS = 16
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"…[truncated:{len(text)}]"
+
+
+def _compact_messages(messages: list[dict] | None) -> list[dict]:
+    out: list[dict] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        item: dict = {"role": str(msg.get("role") or "")}
+        content = msg.get("content")
+        if isinstance(content, str):
+            item["content"] = _clip(content, _TRACE_MSG_MAX_CHARS)
+        elif content is not None:
+            item["content"] = _clip(str(content), _TRACE_MSG_MAX_CHARS)
+        if msg.get("tool_calls"):
+            item["tool_calls"] = [
+                {
+                    "id": tc.get("id", ""),
+                    "name": (tc.get("function") or {}).get("name", ""),
+                    "arguments": _clip(str((tc.get("function") or {}).get("arguments") or ""), 1000),
+                }
+                for tc in (msg.get("tool_calls") or [])
+                if isinstance(tc, dict)
+            ]
+        if msg.get("tool_call_id"):
+            item["tool_call_id"] = str(msg.get("tool_call_id"))
+        out.append(item)
+    return out
+
+
+def open_io_sink() -> tuple[list, contextvars.Token]:
+    """为当前轨迹段开一个独占的 I/O 捕获列表。"""
+    records: list = []
+    return records, _io_sink.set(records)
+
+
+def close_io_sink(token: contextvars.Token) -> None:
+    try:
+        _io_sink.reset(token)
+    except ValueError:
+        pass
+
+
+def record_llm_io(
+    *,
+    model: str = "",
+    messages: list[dict] | None = None,
+    response: str = "",
+    reasoning: str = "",
+    tool_calls: list | None = None,
+    usage: dict | None = None,
+    kind: str = "llm",
+) -> None:
+    """向当前轨迹段写入一条 LLM I/O 快照；未开捕获时零开销直接返回。"""
+    sink = _io_sink.get()
+    if sink is None or len(sink) >= _TRACE_MAX_RECORDS:
+        return
+    try:
+        entry: dict = {
+            "kind": kind,
+            "model": model,
+            "messages": _compact_messages(messages),
+            "response": _clip(response or "", _TRACE_RESP_MAX_CHARS),
+        }
+        if reasoning:
+            entry["reasoning_chars"] = len(reasoning)
+            entry["reasoning_preview"] = _clip(reasoning, 2000)
+        if tool_calls:
+            entry["tool_calls"] = [
+                {
+                    "id": getattr(tc, "id", "") if not isinstance(tc, dict) else tc.get("id", ""),
+                    "name": getattr(tc, "name", "") if not isinstance(tc, dict) else tc.get("name", ""),
+                    "arguments": getattr(tc, "arguments", {}) if not isinstance(tc, dict) else tc.get("arguments", {}),
+                }
+                for tc in tool_calls
+            ]
+        if isinstance(usage, dict) and usage:
+            entry["usage"] = dict(usage)
+        sink.append(entry)
+    except Exception:
+        logger.debug("记录 LLM I/O 轨迹失败（忽略）", exc_info=True)
+
+
+def record_tool_io(
+    *,
+    name: str,
+    arguments: dict | None = None,
+    result: str = "",
+    suspend: bool = False,
+    error: str = "",
+) -> None:
+    """向当前轨迹段写入一条工具执行 I/O 快照；未开捕获时零开销。"""
+    sink = _io_sink.get()
+    if sink is None or len(sink) >= _TRACE_MAX_RECORDS:
+        return
+    try:
+        entry: dict = {
+            "kind": "tool",
+            "name": name,
+            "arguments": dict(arguments or {}),
+            "result": _clip(result or "", 2000),
+            "suspend": bool(suspend),
+        }
+        if error:
+            entry["error"] = error
+        sink.append(entry)
+    except Exception:
+        logger.debug("记录工具 I/O 轨迹失败（忽略）", exc_info=True)
 
 
 def _normalize(usage: dict) -> dict:

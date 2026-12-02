@@ -10,7 +10,7 @@ import json
 
 from app.ai.agents.base import BaseAgent
 from app.ai.provider import LLMProvider
-from app.services import agent_trace
+from app.services import agent_runtime, agent_trace
 
 _NARRATE_SYS = (
     "你是克苏鲁的呼唤（CoC）战斗描述器。根据【本轮机械结算】用 1-3 句紧凑、有画面感的中文，"
@@ -50,12 +50,13 @@ class CombatAgent(BaseAgent):
             + f"【战斗态】\n{_state_brief(state)}\n\n"
             + "【本轮机械结算】\n" + "\n".join(f"- {b}" for b in beats)
         )
+        bundle = agent_runtime.ContextBundle.from_messages(
+            [{"role": "system", "content": _NARRATE_SYS}, {"role": "user", "content": user}],
+            budget_tokens=6000, visibility=("combat",), metadata={"agent": "combat"},
+        ).fit()
         try:
             with agent_trace.span("combat", "战斗叙述"):
-                return (await self.generate([
-                    {"role": "system", "content": _NARRATE_SYS},
-                    {"role": "user", "content": user},
-                ]) or "").strip()
+                return (await self.generate(bundle.for_model()) or "").strip()
         except Exception:
             return ""   # fail-open：叙述失败不阻断战斗结算
 
@@ -67,9 +68,14 @@ class CombatAgent(BaseAgent):
         )
         if npc.get("memory"):
             user += "\n【你记得的事】\n" + str(npc["memory"])
+        bundle = agent_runtime.ContextBundle.from_messages(
+            [{"role": "system", "content": _DECIDE_SYS}, {"role": "user", "content": user}],
+            budget_tokens=6000, visibility=(str(npc.get("id") or "npc"), "combat"),
+            metadata={"agent": "combat_decide"},
+        ).fit()
         try:
             raw = await self.llm.complete(
-                [{"role": "system", "content": _DECIDE_SYS}, {"role": "user", "content": user}],
+                bundle.for_model(),
                 temperature=0.5, response_format={"type": "json_object"},
             )
             data = json.loads(raw)

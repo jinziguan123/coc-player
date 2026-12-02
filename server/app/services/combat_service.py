@@ -1553,3 +1553,29 @@ def _combat_roll_event(db: Session, session_id: str, content: str, dice_detail: 
 def _combat_state_chunk(state: dict) -> str:
     """把当前战斗态（回合/先攻序/各方HP/轮到谁）广播给前端渲染战斗视图。"""
     return _chunk("combat_state", metadata=_combat_meta(state))
+
+
+def sync_combatant_hp(db: Session, session_id: str, char: Character, *, commit: bool = True) -> list[str]:
+    """把角色卡上刚改过的 HP/状态同步回进行中的战斗态，并广播新战斗态。"""
+    session = db.get(GameSession, session_id)
+    if session is None:
+        return []
+    state = get_combat(session)
+    if not state:
+        return []
+    hit = next(
+        (p for p in (state.get("initiative") or []) if str(p.get("id")) == char.id),
+        None,
+    )
+    if hit is None:
+        return []
+    hp = (char.system_data or {}).get("hitPoints") or {}
+    hit["hp"] = int(hp.get("current") or 0)
+    if hit.get("max_hp"):
+        hit["max_hp"] = int(hp.get("max") or hit["max_hp"])
+    hit["status"] = "ok" if char.status in ("active", "ok") else char.status
+    for cond in (char.system_data or {}).get("conditions") or []:
+        if cond not in (hit.get("conditions") or []):
+            hit["conditions"] = [*(hit.get("conditions") or []), cond]
+    _save_combat(db, session_id, state, commit=commit)
+    return [_combat_state_chunk(state)]

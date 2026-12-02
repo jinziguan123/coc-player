@@ -22,14 +22,14 @@ class ContextBudgetExceeded(ValueError):
 class ContextBundle:
     system: str
     messages: list[dict]
-    budget_tokens: int
+    budget_tokens: int | None = None
     visibility: tuple[str, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
     def from_messages(
         cls, messages: list[dict], *,
-        budget_tokens: int,
+        budget_tokens: int | None = None,
         visibility: tuple[str, ...] = (),
         metadata: dict[str, Any] | None = None,
     ) -> "ContextBundle":
@@ -49,10 +49,12 @@ class ContextBundle:
     def fit(self) -> "ContextBundle":
         """按 KP 同口径裁历史；保留系统消息、最新输入和完整工具交互组。
 
+        ``budget_tokens`` 为 ``None`` 时不做截断，仅统计估算 token 并保留完整上下文
+        （供 TurnPlanner 这类全部输入均用于裁定的代理统一接入本抽象）。
         超预算时不截断人设/安全约束/当前输入，而是显式失败，让调用方按职责降级。
         visibility 仅描述已构建的上下文；数据过滤必须在构建阶段完成。
         """
-        if self.budget_tokens <= 0:
+        if self.budget_tokens is not None and self.budget_tokens <= 0:
             raise ValueError("上下文预算必须为正整数")
 
         def cost(message: dict) -> int:
@@ -63,13 +65,19 @@ class ContextBundle:
             return 4 + estimate_text_tokens(content) + estimate_text_tokens(tools)
 
         messages = [dict(m) for m in self.messages]
+        total = estimate_text_tokens(self.system) + sum(cost(m) for m in messages)
+        if self.budget_tokens is None:
+            return ContextBundle(
+                system=self.system, messages=messages, budget_tokens=None,
+                visibility=self.visibility,
+                metadata={**self.metadata, "estimated_tokens": total, "dropped_messages": 0},
+            )
         groups: list[list[dict]] = []
         for message in messages:
             if message.get("role") == "tool" and groups:
                 groups[-1].append(message)
             else:
                 groups.append([message])
-        total = estimate_text_tokens(self.system) + sum(cost(m) for m in messages)
         dropped = 0
         # system 消息无论在何处都保留，工具调用及其返回作为一个整体删除。
         kept = []

@@ -22,10 +22,10 @@ import logging
 from typing import Any
 
 from app.ai.agents.base import BaseAgent
-from app.ai.context import _active_flags
 from app.ai.provider import LLMProvider
 from app.ai.turn_planner import _extract_json_object
-from app.services import plot_progress, scene_kind, world_memory
+from app.services import agent_runtime, plot_progress, scene_kind, world_memory
+from app.services.entity_state import active_flags as _active_flags
 
 logger = logging.getLogger(__name__)
 
@@ -247,9 +247,13 @@ class BackstageAgent(BaseAgent):
     async def infer(
         self, messages: list[dict], valid_npc_ids: set[str],
     ) -> list[dict] | None:
+        bundle = agent_runtime.ContextBundle.from_messages(
+            messages, budget_tokens=None, visibility=("kp", "backstage"),
+            metadata={"agent": "backstage"},
+        ).fit()
         try:
             raw = await self.llm.complete(
-                messages,
+                bundle.for_model(),
                 temperature=self.temperature,
                 response_format={"type": "json_object"},
             )

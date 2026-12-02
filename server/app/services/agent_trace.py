@@ -20,6 +20,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app import agent_settings
 from app.ai import usage_tracker
 
 logger = logging.getLogger("agent.trace")
@@ -40,6 +41,8 @@ class AgentTrace:
     db: Session | None = None
     usage: dict = field(default_factory=dict)
     token: contextvars.Token | None = None
+    io_records: list = field(default_factory=list)
+    io_token: contextvars.Token | None = None
     finished: bool = False
 
 
@@ -59,9 +62,14 @@ def start(
     if phase and not stage.startswith(phase):
         stage = f"{phase} · {stage}"
     usage, token = usage_tracker.open_span()
+    io_records: list = []
+    io_token: contextvars.Token | None = None
+    if agent_settings.current().trace_capture_payload:
+        io_records, io_token = usage_tracker.open_io_sink()
     return AgentTrace(
         session_id=session_id or usage_tracker.current_session(),
         agent=agent, stage=stage[:64], fields=dict(fields), db=db, usage=usage, token=token,
+        io_records=io_records, io_token=io_token,
     )
 
 
@@ -70,6 +78,8 @@ def finish(trace: AgentTrace, *, outcome: str = "ok", **fields: Any) -> None:
     if trace.finished:
         return
     trace.finished = True
+    if trace.io_token is not None:
+        usage_tracker.close_io_sink(trace.io_token)
     if trace.token is not None:
         usage_tracker.close_span(trace.usage, trace.token, trace.agent)
     payload = {
@@ -83,8 +93,12 @@ def finish(trace: AgentTrace, *, outcome: str = "ok", **fields: Any) -> None:
     }
     if trace.usage.get("calls"):
         payload["usage"] = {k: int(trace.usage.get(k) or 0) for k in _USAGE_KEYS}
+    # 日志行保持轻量（不把大段 prompt/response 刷进 app.log）；完整 I/O 落 SQLite detail 列。
     logger.info("agent_trace|%s", json.dumps(payload, ensure_ascii=False, default=str))
-    _persist(trace, payload)
+    detail_payload = dict(payload)
+    if trace.io_records:
+        detail_payload["io"] = list(trace.io_records)
+    _persist(trace, detail_payload)
 
 
 @contextlib.contextmanager
@@ -170,8 +184,10 @@ def prune_for_session(db, session_id: str, keep: int = 800) -> int:
     return len(old_ids)
 
 
-def list_for_session(db, session_id: str, limit: int = 100) -> list[dict]:
-    """KP 面板用：最近若干条 Agent 调用摘要。"""
+def list_for_session(
+    db, session_id: str, limit: int = 100, *, include_detail: bool = False,
+) -> list[dict]:
+    """KP 面板用：最近若干条 Agent 调用摘要；``include_detail=True`` 时附带完整 I/O 快照。"""
     from app.models.agent_trace import AgentTraceLog
 
     rows = (
@@ -181,8 +197,9 @@ def list_for_session(db, session_id: str, limit: int = 100) -> list[dict]:
         .limit(max(1, min(int(limit), 500)))
         .all()
     )
-    return [
-        {
+    out: list[dict] = []
+    for row in rows:
+        item = {
             "id": row.id,
             "agent": row.agent,
             "stage": row.stage,
@@ -195,10 +212,43 @@ def list_for_session(db, session_id: str, limit: int = 100) -> list[dict]:
             "cache_read_tokens": row.cache_read_tokens,
             "cache_write_tokens": row.cache_write_tokens,
             "calls": row.calls,
+            "has_io": bool((row.detail or {}).get("io")),
             "created_at": row.created_at.isoformat() if row.created_at else None,
         }
-        for row in rows
-    ]
+        if include_detail:
+            item["detail"] = dict(row.detail or {})
+        out.append(item)
+    return out
+
+
+def get_detail(db, session_id: str, trace_id: str) -> dict | None:
+    """按 trace_id 读取单条轨迹详情（含提示词、模型输出、工具调用入参/结果）。"""
+    from app.models.agent_trace import AgentTraceLog
+
+    row = (
+        db.query(AgentTraceLog)
+        .filter(AgentTraceLog.session_id == session_id, AgentTraceLog.id == trace_id)
+        .first()
+    )
+    if row is None:
+        return None
+    return {
+        "id": row.id,
+        "session_id": row.session_id,
+        "agent": row.agent,
+        "stage": row.stage,
+        "outcome": row.outcome,
+        "duration_ms": row.duration_ms,
+        "prompt_tokens": row.prompt_tokens,
+        "completion_tokens": row.completion_tokens,
+        "total_tokens": row.total_tokens,
+        "reasoning_tokens": row.reasoning_tokens,
+        "cache_read_tokens": row.cache_read_tokens,
+        "cache_write_tokens": row.cache_write_tokens,
+        "calls": row.calls,
+        "detail": dict(row.detail or {}),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+    }
 
 
 def usage_summary(db, session_id: str) -> dict:

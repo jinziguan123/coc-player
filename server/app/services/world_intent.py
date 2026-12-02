@@ -36,12 +36,21 @@ class WorldIntent:
 
 def from_npc(
     *, actor_id: str, actor_name: str, target: str = "", verb: str = "",
-    content: str = "", observes_seq: int = 0,
+    content: str = "", observes_seq: int = 0, world_state: dict | None = None,
+    precondition_ok: bool | None = None,
 ) -> WorldIntent:
+    ws = world_state or {}
+    version = intent_ledger.version(ws, target) if target else 0
+    ok = (
+        bool(precondition_ok)
+        if precondition_ok is not None
+        else intent_ledger.allows(ws, target, verb)
+    )
     return WorldIntent(
         actor_id=actor_id, actor_name=actor_name, source="npc",
         action="act" if verb else "speak", target=target, verb=verb,
         content=content, observes_seq=observes_seq,
+        target_version=version, precondition_ok=ok,
     )
 
 

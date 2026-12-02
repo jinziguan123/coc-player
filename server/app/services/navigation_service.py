@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.models.session import GameSession
 from app.models.session_navigation import SessionNavigation
 from app.services import bgm, scene_kind, world_memory
-from app.services.event_store import KP_ONLY_SENTINEL, get_session_events
+from app.services.event_store import KP_ONLY_SENTINEL, current_turn_events, get_session_events
 
 
 def update_scene(db: Session, session_id: str, scene_id: str) -> None:
@@ -96,10 +96,8 @@ def stayed_char_ids(db: Session, session_id: str) -> set[str]:
     留守做成**本轮事件**而不是持久状态：它描述的是这一次移动跟不跟，不是一种长期属性；
     队友下一轮想跟上，正常行动即可，不必再撤销一个标志位。
     """
-    from app.services.turn_context import _current_turn_events
-
     out: set[str] = set()
-    for ev in _current_turn_events(get_session_events(db, session_id)):
+    for ev in current_turn_events(get_session_events(db, session_id)):
         meta = ev.metadata_ or {}
         if meta.get(STAY_META_KEY) and ev.actor_id:
             out.add(str(ev.actor_id))

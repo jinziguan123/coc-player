@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 from app.models.module import Module
 from app.models.session import GameSession
-from app.services import world_memory
+from app.services import entity_state, world_memory
 
 
 def _as_text(value) -> str:
@@ -35,11 +35,10 @@ class NpcState:
             None,
         )
         if npc_def is not None:
-            # 与 build_npc_context 同口径解析当前 flags（已暴露/敌对/死亡等），否则
-            # 对话看到的是「当前形态」，战斗状态看到的还是原始卡。
+            # 与 build_npc_context 同口径解析当前 flags（已暴露/敌对/死亡等），走纯领域函数
+            # entity_state，不再反向依赖 app.ai.context。
             try:
-                from app.ai.context import _active_flags, _resolve_state
-                npc_def = _resolve_state(npc_def, _active_flags(session))
+                npc_def = entity_state.resolve_state(npc_def, entity_state.active_flags(session))
             except Exception:
                 pass
         if npc_def is None:

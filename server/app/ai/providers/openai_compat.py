@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import time
 from collections.abc import AsyncIterator
 
 import httpx
@@ -12,73 +11,35 @@ from app.ai import call_budget
 
 from app.ai import usage_tracker
 from app.ai.provider import (
-    LLMProvider, StreamDelta, ToolCall, clean_headers, iter_sse_data_lines, strip_provider_keys,
+    CONNECT_DOWN_TTL as _CONNECT_DOWN_TTL,
+    CONNECT_ERRORS as _CONNECT_ERRORS,
+    DOWN_HINT as _DOWN_HINT,
+    LLMProvider,
+    StreamDelta,
+    TRANSIENT_ERRORS as _TRANSIENT_ERRORS,
+    ToolCall,
+    clean_headers,
+    endpoint_is_down as _endpoint_is_down,
+    get_shared_http_client,
+    http_error_detail as _http_error_detail,
+    is_retryable_status,
+    iter_sse_data_lines,
+    mark_endpoint_down as _mark_endpoint_down,
+    reset_endpoint_health as reset_endpoint_health,
+    retry_delay_seconds,
+    strip_provider_keys,
 )
 
 logger = logging.getLogger(__name__)
 
-# 「压根连不上」：DNS/路由/代理断线。与下面那些不同，它是**确定性**故障——同一个端点
-# 半秒后还是连不上，重试纯属让玩家多等。实测一次代理掉线：planner 3 次 + 三个队友各 3 次
-# + planner 再 3 次 + KP 叙事 3 次 = 15 次注定失败的尝试，玩家干等 60 秒。
-_CONNECT_ERRORS = (httpx.ConnectError,)
 
-# 可重试的瞬时传输错误：连接被对端中途掐断/网络抖动/超时——非流式补全（模组解析、校验、
-# 转正等）遇到这类错误重试一次往往就成，避免整条请求裸 500。4xx（鉴权/参数）不重试。
-# ConnectTimeout 留在这里：连接慢和连不上是两回事，慢可能下一次就成。
-_TRANSIENT_ERRORS = (
-    httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError,
-    httpx.ReadTimeout, httpx.ConnectTimeout, httpx.PoolTimeout,
-) + _CONNECT_ERRORS
-
-
-# ── 端点连通性熔断 ──────────────────────────────────────────────
-#
-# get_llm() 每次调用都新建 provider 实例，熔断状态挂不到实例上；而一个回合里
-# planner、每个 AI 队友、KP 叙事各是一次独立调用。所以按 base_url 记在模块级。
-#
-# TTL 很短：网络恢复后最多让一个回合白等，而不是把整个进程的 AI 调用禁掉几分钟。
-_CONNECT_DOWN_TTL = 15.0
-_endpoint_down_at: dict[str, float] = {}
-
-
-def _mark_endpoint_down(url: str) -> None:
-    _endpoint_down_at[url] = time.monotonic()
-
-
-def _endpoint_is_down(url: str) -> bool:
-    at = _endpoint_down_at.get(url)
-    if at is None:
-        return False
-    if time.monotonic() - at < _CONNECT_DOWN_TTL:
+def _fallback_json_schema_response_format(payload: dict) -> bool:
+    """上游端点不支持 json_schema 严格结构化输出（返回 400）时降级回 json_object。"""
+    rf = payload.get("response_format")
+    if isinstance(rf, dict) and rf.get("type") == "json_schema":
+        payload["response_format"] = {"type": "json_object"}
         return True
-    _endpoint_down_at.pop(url, None)   # 过期即忘，下一次照常尝试
     return False
-
-
-# 短路时抛出的提示。上层按异常类型分流玩家可见文案，这句只进日志。
-_DOWN_HINT = "刚刚连不上模型服务，本次直接跳过重试"
-
-
-def reset_endpoint_health() -> None:
-    """清空熔断记录（供测试与「重新生成」这类玩家主动重试用）。"""
-    _endpoint_down_at.clear()
-
-
-def _http_error_detail(error: httpx.HTTPStatusError) -> str:
-    """提取上游 4xx/5xx 的短错误信息，避免日志只剩状态码。"""
-    response = error.response
-    try:
-        data = response.json()
-        message = (data.get("error") or {}).get("message") if isinstance(data, dict) else None
-        if message:
-            return str(message).replace("\n", " ")[:500]
-    except Exception:
-        pass
-    try:
-        body = (response.text or "").replace("\n", " ").strip()
-    except Exception:
-        body = ""
-    return body[:500]
 
 
 class ToolCallAggregator:
@@ -166,7 +127,7 @@ class OpenAICompatProvider(LLMProvider):
         # 它**只调强度、关不掉思考**——要关走下面的 thinking_disabled。
         self._reasoning_effort = (reasoning_effort or "").strip()
         self._thinking_disabled = bool(thinking_disabled)
-        self._client = httpx.AsyncClient(timeout=120.0)
+        self._client = get_shared_http_client(timeout=120.0)
         base = base_url.rstrip("/") if base_url else "https://api.deepseek.com"
         self._api_url = f"{base}/chat/completions"
         # 最近一次调用的服务端真实 usage（prompt/completion/total_tokens）。每次 complete/stream
@@ -290,6 +251,10 @@ class OpenAICompatProvider(LLMProvider):
                 text = "".join(parts)
                 if not text.strip():
                     self._warn_empty_completion()
+                usage_tracker.record_llm_io(
+                    model=self.model, messages=messages, response=text,
+                    usage=self.last_usage, kind="complete",
+                )
                 return text
             except _CONNECT_ERRORS as e:
                 # 连不上是确定性故障，重试同一个端点没有意义；顺手把端点标记为不可达，
@@ -302,13 +267,22 @@ class OpenAICompatProvider(LLMProvider):
             except _TRANSIENT_ERRORS as e:
                 last_exc = e
                 logger.warning("补全传输中断，重试 %d/3：%s", attempt + 1, e)
+                delay = retry_delay_seconds(attempt)
             except httpx.HTTPStatusError as e:
-                if e.response.status_code < 500:
-                    raise            # 4xx（鉴权/参数）不重试
-                last_exc = e
-                logger.warning("补全 %s，重试 %d/3", e.response.status_code, attempt + 1)
+                code = e.response.status_code
+                if code == 400 and _fallback_json_schema_response_format(payload):
+                    logger.info("上游不支持 json_schema 结构化输出，降级回 json_object 重试")
+                    last_exc = e
+                    delay = 0.0
+                elif not is_retryable_status(code):
+                    raise            # 非 429 的 4xx（鉴权/参数）不重试
+                else:
+                    last_exc = e
+                    delay = retry_delay_seconds(attempt, response=e.response)
+                    logger.warning("补全 HTTP %s，%.1fs 后重试 %d/3", code, delay, attempt + 1)
             if attempt < 2:
-                await asyncio.sleep(0.6 * (attempt + 1))
+                if delay > 0:
+                    await asyncio.sleep(delay)
         raise last_exc  # type: ignore[misc]
 
     # 视觉能力按模型名启发式判断（deepseek-chat 等纯文本模型返回 False）
@@ -427,17 +401,22 @@ class OpenAICompatProvider(LLMProvider):
                 if produced[0]:
                     raise            # 已下发可见内容 → 不能重试（会重复）
                 last_exc = e
+                delay = retry_delay_seconds(attempt)
                 logger.warning("流式建连/传输中断（未产出可见内容），重试 %d/3：%s", attempt + 1, e)
             except httpx.HTTPStatusError as e:
                 detail = _http_error_detail(e)
                 if detail:
                     logger.error("流式请求被上游拒绝：HTTP %s：%s", e.response.status_code, detail)
-                if e.response.status_code < 500 or produced[0]:
-                    raise            # 4xx 或已产出 → 不重试
+                if not is_retryable_status(e.response.status_code) or produced[0]:
+                    raise            # 非 429 的 4xx 或已产出 → 不重试
                 last_exc = e
-                logger.warning("流式 %s（未产出可见内容），重试 %d/3", e.response.status_code, attempt + 1)
+                delay = retry_delay_seconds(attempt, response=e.response)
+                logger.warning(
+                    "流式 HTTP %s（未产出可见内容），%.1fs 后重试 %d/3",
+                    e.response.status_code, delay, attempt + 1,
+                )
             if attempt < 2:
-                await asyncio.sleep(0.6 * (attempt + 1))
+                await asyncio.sleep(delay)
         raise last_exc  # type: ignore[misc]
 
     async def stream_chat(
@@ -463,37 +442,52 @@ class OpenAICompatProvider(LLMProvider):
 
         aggregator = ToolCallAggregator()
         produced = [False]
-        async for chunk in self._iter_stream_chunks(payload, produced):
-            # usage 可能挂在收尾内容块上（DeepSeek）或单独的 choices=[] 块（标准 OpenAI）——
-            # 见到 usage 就抓，别只认 choices 为空。
-            if chunk.get("usage"):
-                self.last_usage = chunk["usage"]
-                usage_tracker.add(chunk["usage"])
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            reasoning_content = delta.get("reasoning_content")
-            if reasoning_content:
-                # DeepSeek 思考模型在工具结果续接时要求把本轮 reasoning_content 原样带回。
-                # 它不是玩家可见文本，由 agent loop 单独收集并挂回 assistant 消息。
-                yield StreamDelta(kind="reasoning", text=reasoning_content)
-            content = delta.get("content")
-            if content:
-                produced[0] = True
-                yield StreamDelta(kind="text", text=content)
-            if delta.get("tool_calls"):
-                aggregator.add(delta["tool_calls"])
-            # finish_reason=tool_calls 时该轮调用分片已齐；等到此处才 flush，
-            # 保证参数字符串完整（分片乱序/中途 flush 都会产出半截 JSON）。
-            if choices[0].get("finish_reason"):
-                for call in aggregator.flush():
+        text_parts: list[str] = []
+        reasoning_parts: list[str] = []
+        emitted_calls: list[ToolCall] = []
+        try:
+            async for chunk in self._iter_stream_chunks(payload, produced):
+                # usage 可能挂在收尾内容块上（DeepSeek）或单独的 choices=[] 块（标准 OpenAI）——
+                # 见到 usage 就抓，别只认 choices 为空。
+                if chunk.get("usage"):
+                    self.last_usage = chunk["usage"]
+                    usage_tracker.add(chunk["usage"])
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                reasoning_content = delta.get("reasoning_content")
+                if reasoning_content:
+                    # DeepSeek 思考模型在工具结果续接时要求把本轮 reasoning_content 原样带回。
+                    # 它不是玩家可见文本，由 agent loop 单独收集并挂回 assistant 消息。
+                    reasoning_parts.append(reasoning_content)
+                    yield StreamDelta(kind="reasoning", text=reasoning_content)
+                content = delta.get("content")
+                if content:
                     produced[0] = True
-                    yield StreamDelta(kind="tool_call", tool_call=call)
-        # 兜底：个别端点不发 finish_reason 直接 [DONE]
-        for call in aggregator.flush():
-            produced[0] = True
-            yield StreamDelta(kind="tool_call", tool_call=call)
+                    text_parts.append(content)
+                    yield StreamDelta(kind="text", text=content)
+                if delta.get("tool_calls"):
+                    aggregator.add(delta["tool_calls"])
+                # finish_reason=tool_calls 时该轮调用分片已齐；等到此处才 flush，
+                # 保证参数字符串完整（分片乱序/中途 flush 都会产出半截 JSON）。
+                if choices[0].get("finish_reason"):
+                    for call in aggregator.flush():
+                        produced[0] = True
+                        emitted_calls.append(call)
+                        yield StreamDelta(kind="tool_call", tool_call=call)
+            # 兜底：个别端点不发 finish_reason 直接 [DONE]
+            for call in aggregator.flush():
+                produced[0] = True
+                emitted_calls.append(call)
+                yield StreamDelta(kind="tool_call", tool_call=call)
+        finally:
+            if text_parts or emitted_calls or reasoning_parts:
+                usage_tracker.record_llm_io(
+                    model=self.model, messages=messages,
+                    response="".join(text_parts), reasoning="".join(reasoning_parts),
+                    tool_calls=emitted_calls, usage=self.last_usage, kind="stream_chat",
+                )
 
     async def stream(
         self,
@@ -514,17 +508,26 @@ class OpenAICompatProvider(LLMProvider):
         self._apply_reasoning(payload)
 
         produced = [False]
-        async for chunk in self._iter_stream_chunks(payload, produced):
-            if chunk.get("usage"):
-                self.last_usage = chunk["usage"]
-                usage_tracker.add(chunk["usage"])
-            # 有些 OpenAI 兼容服务会发 choices=[] 的块（usage 统计 / 内容过滤 /
-            # keep-alive），不能用 choices[0] 硬取，否则 IndexError 整段断流。
-            choices = chunk.get("choices") or []
-            if not choices:
-                continue
-            delta = choices[0].get("delta") or {}
-            content = delta.get("content")
-            if content:
-                produced[0] = True
-                yield content
+        text_parts: list[str] = []
+        try:
+            async for chunk in self._iter_stream_chunks(payload, produced):
+                if chunk.get("usage"):
+                    self.last_usage = chunk["usage"]
+                    usage_tracker.add(chunk["usage"])
+                # 有些 OpenAI 兼容服务会发 choices=[] 的块（usage 统计 / 内容过滤 /
+                # keep-alive），不能用 choices[0] 硬取，否则 IndexError 整段断流。
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+                delta = choices[0].get("delta") or {}
+                content = delta.get("content")
+                if content:
+                    produced[0] = True
+                    text_parts.append(content)
+                    yield content
+        finally:
+            if text_parts:
+                usage_tracker.record_llm_io(
+                    model=self.model, messages=messages, response="".join(text_parts),
+                    usage=self.last_usage, kind="stream",
+                )

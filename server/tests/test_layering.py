@@ -255,3 +255,17 @@ def test_收益结算只依赖状态与存储接口_不回调规划或回合编�
     for name in ("check_gating", "human_kp_desk"):
         tree = ast.parse((APP / "services" / f"{name}.py").read_text("utf-8"))
         assert all(mod != "app.services.planned_effects" for mod, _ in _import_targets(tree))
+
+
+def test_已打破的跨层依赖环不得回潮():
+    """锁死本轮打散 23 模块强连通分量后拆除的五条回边，防止后续改动悄悄把环重新接回去。"""
+    forbidden_edges = [
+        (APP / "services" / "npc_state.py", "app.ai.context"),
+        (APP / "services" / "navigation_service.py", "app.services.turn_context"),
+        (APP / "services" / "turn_state_service.py", "app.services.turn_effects"),
+        (APP / "services" / "plot_progress.py", "app.services.turn_effects"),
+        (APP / "ai" / "turn_planner.py", "app.ai.context"),
+    ]
+    for path, banned in forbidden_edges:
+        targets = {mod for mod, _ in _import_targets(ast.parse(path.read_text("utf-8")))}
+        assert banned not in targets, f"{path.relative_to(APP)} 不得重新依赖 {banned}"

@@ -426,6 +426,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/modules/{module_id}/images/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Module Images
+         * @description 批量生成并保存模组配图（场景/NPC/线索），以后台任务形式跑，返回任务 id。
+         */
+        post: operations["generate_module_images_api_modules__module_id__images_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/modules/{module_id}/images/regenerate": {
         parameters: {
             query?: never;
@@ -1309,9 +1329,29 @@ export interface paths {
         };
         /**
          * Get Agent Traces
-         * @description KP 面板的 Agent 调用轨迹；仅房主可见。
+         * @description KP 面板的 Agent 调用轨迹；仅房主可见。``include_detail=true`` 返回含 I/O 快照的详情。
          */
         get: operations["get_agent_traces_api_sessions__session_id__agent_traces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/agent-traces/{trace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Trace Detail
+         * @description 单条 Agent 轨迹的完整 I/O 详情（提示词、模型输出、工具调用入参与返回）；仅房主可见。
+         */
+        get: operations["get_agent_trace_detail_api_sessions__session_id__agent_traces__trace_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1589,6 +1629,23 @@ export interface paths {
          * @description 改写自己『本回合暂存』的发言（仅未推进、仅本人）；改后需重新确认推进。
          */
         patch: operations["edit_event_api_sessions__session_id__events__event_id__patch"];
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/events/{event_id}/tts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Speak Event */
+        post: operations["speak_event_api_sessions__session_id__events__event_id__tts_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/sessions/{session_id}/force-advance": {
@@ -2334,6 +2391,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sessions/{session_id}/resume-tool-loop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume Tool Loop
+         * @description 从上次因步数/预算暂停保存的断点继续执行工具循环，不重复执行已完成工具。
+         */
+        post: operations["resume_tool_loop_api_sessions__session_id__resume_tool_loop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sessions/{session_id}/roll": {
         parameters: {
             query?: never;
@@ -2540,6 +2617,27 @@ export interface paths {
          *     场景切换由玩家显式发起（而非 KP 据只言片语臆测），杜绝「说句话就被自动搬走」。
          */
         post: operations["travel_api_sessions__session_id__travel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sessions/{session_id}/tts/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Speak Live Segment
+         * @description KP 生成过程中按段朗读：前端把流式旁白切成句 / 段逐段请求，后端核对这段字确实是
+         *     本局这次生成已广播出去的内容。返回形状与按消息朗读一致。
+         */
+        post: operations["speak_live_segment_api_sessions__session_id__tts_live_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2906,6 +3004,116 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/ai/speech-profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Speech Profiles */
+        get: operations["list_speech_profiles_api_settings_ai_speech_profiles_get"];
+        put?: never;
+        /** Create Speech Profile */
+        post: operations["create_speech_profile_api_settings_ai_speech_profiles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/ai/speech-profiles/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deactivate Speech Profiles
+         * @description 全部停用 = 改用浏览器自带朗读（不删配置，随时切回来）。
+         */
+        post: operations["deactivate_speech_profiles_api_settings_ai_speech_profiles_deactivate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/ai/speech-profiles/{profile_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Update Speech Profile */
+        put: operations["update_speech_profile_api_settings_ai_speech_profiles__profile_id__put"];
+        post?: never;
+        /** Delete Speech Profile */
+        delete: operations["delete_speech_profile_api_settings_ai_speech_profiles__profile_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/ai/speech-profiles/{profile_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Activate Speech Profile */
+        post: operations["activate_speech_profile_api_settings_ai_speech_profiles__profile_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/ai/speech-profiles/{profile_id}/key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Reveal Speech Profile Key */
+        get: operations["reveal_speech_profile_key_api_settings_ai_speech_profiles__profile_id__key_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/ai/speech-profiles/{profile_id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test Speech Profile
+         * @description 真合成一句短话——走运行时同一条装配路径，「测试通过」即跑团时读得出来。
+         */
+        post: operations["test_speech_profile_api_settings_ai_speech_profiles__profile_id__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/ai/status": {
         parameters: {
             query?: never;
@@ -3161,6 +3369,29 @@ export interface paths {
          * @description 从列表移除一个已结束的任务；进行中的不能移除。
          */
         delete: operations["dismiss_task_api_tasks__task_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tts/{name}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Audio
+         * @description 已缓存的给文件（支持 Range，可拖动）；还在合成的边收边转。
+         *
+         *     ``full=1``：等合成完再给整个文件——给那些播不了「长度未知的流式 WAV」的内核兜底
+         *     （前端在流式播放出错时用它重试一次）。
+         */
+        get: operations["get_audio_api_tts__name__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3715,6 +3946,11 @@ export interface components {
             acting_character_id?: string | null;
             /** Content */
             content: string;
+            /**
+             * Madness Rewrite
+             * @default false
+             */
+            madness_rewrite: boolean;
         };
         /**
          * CheckRequest
@@ -3904,6 +4140,14 @@ export interface components {
             acting_character_id?: string | null;
             /** Content */
             content: string;
+        };
+        /** GenerateModuleImagesRequest */
+        GenerateModuleImagesRequest: {
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -4308,6 +4552,11 @@ export interface components {
             /** Enabled */
             enabled: boolean;
         };
+        /** LiveSegment */
+        LiveSegment: {
+            /** Text */
+            text: string;
+        };
         /**
          * LuckDecisionRequest
          * @description 对「要不要动用幸运」拍板。
@@ -4405,11 +4654,6 @@ export interface components {
             /** Clues */
             clues: unknown[];
             /**
-             * Events
-             * @default []
-             */
-            events: unknown[];
-            /**
              * Created At
              * Format: date-time
              */
@@ -4432,6 +4676,11 @@ export interface components {
              */
             endings: unknown[];
             /**
+             * Events
+             * @default []
+             */
+            events: unknown[];
+            /**
              * Handouts
              * @default []
              */
@@ -4452,10 +4701,13 @@ export interface components {
             rag_status: string;
             /** Rule System */
             rule_system: string;
-            /** Schema Version */
-            schema_version: number;
             /** Scenes */
             scenes: unknown[];
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: number;
             /** Theme */
             theme: string;
             /** Title */
@@ -4475,7 +4727,10 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
-            /** Validation */
+            /**
+             * Validation
+             * @default {}
+             */
             validation: {
                 [key: string]: unknown;
             };
@@ -5119,6 +5374,115 @@ export interface components {
             };
             /** Occupation */
             occupation: string;
+        };
+        /**
+         * SpeechProfile
+         * @description 朗读（TTS）配置：与文本、生图配置并列，独立增删改与激活。
+         *
+         *     一条都不激活 = 不走服务端合成，前端退回浏览器自带朗读（Web Speech API，零配置零费用）。
+         *     后端：
+         *     - ``deepseek``：DeepSeek 的 ``POST /v1/tools/tts``（音色 stella/tide，无语速/模型参数）；
+         *     - ``openai``：OpenAI 兼容的 ``POST {base}/audio/speech``——OpenAI 本家、各家中转与
+         *       Kokoro-FastAPI / openedai-speech 等本机开源 TTS 都认这个形状，一个后端覆盖一大片。
+         */
+        SpeechProfile: {
+            /**
+             * Api Key
+             * @default
+             */
+            api_key: string;
+            /**
+             * Backend
+             * @default deepseek
+             */
+            backend: string;
+            /**
+             * Base Url
+             * @default
+             */
+            base_url: string;
+            /**
+             * Id
+             * @default
+             */
+            id: string;
+            /**
+             * Is Active
+             * @default false
+             */
+            is_active: boolean;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /**
+             * Name
+             * @default
+             */
+            name: string;
+            /**
+             * Speed
+             * @default 1
+             */
+            speed: number;
+            /**
+             * Voice
+             * @default
+             */
+            voice: string;
+        };
+        /** SpeechProfileCreate */
+        SpeechProfileCreate: {
+            /**
+             * Api Key
+             * @default
+             */
+            api_key: string;
+            /**
+             * Backend
+             * @default deepseek
+             */
+            backend: string;
+            /**
+             * Base Url
+             * @default
+             */
+            base_url: string;
+            /**
+             * Model
+             * @default
+             */
+            model: string;
+            /** Name */
+            name: string;
+            /**
+             * Speed
+             * @default 1
+             */
+            speed: number;
+            /**
+             * Voice
+             * @default
+             */
+            voice: string;
+        };
+        /** SpeechProfileUpdate */
+        SpeechProfileUpdate: {
+            /** Api Key */
+            api_key?: string | null;
+            /** Backend */
+            backend?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Speed */
+            speed?: number | null;
+            /** Voice */
+            voice?: string | null;
         };
         /** SwitchRequest */
         SwitchRequest: {
@@ -6076,6 +6440,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModuleRead"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    generate_module_images_api_modules__module_id__images_generate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                module_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateModuleImagesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -7601,10 +8000,43 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                include_detail?: boolean;
             };
             header?: never;
             path: {
                 session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_agent_trace_detail_api_sessions__session_id__agent_traces__trace_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                trace_id: string;
             };
             cookie?: never;
         };
@@ -8119,6 +8551,38 @@ export interface operations {
                 "application/json": components["schemas"]["EventEditRequest"];
             };
         };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    speak_event_api_sessions__session_id__events__event_id__tts_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+                event_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
         responses: {
             /** @description Successful Response */
             200: {
@@ -9384,6 +9848,37 @@ export interface operations {
             };
         };
     };
+    resume_tool_loop_api_sessions__session_id__resume_tool_loop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     roll_api_sessions__session_id__roll_post: {
         parameters: {
             query?: never;
@@ -9704,6 +10199,41 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["TravelRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    speak_live_segment_api_sessions__session_id__tts_live_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LiveSegment"];
             };
         };
         responses: {
@@ -10445,6 +10975,238 @@ export interface operations {
             };
         };
     };
+    list_speech_profiles_api_settings_ai_speech_profiles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechProfile"][];
+                };
+            };
+        };
+    };
+    create_speech_profile_api_settings_ai_speech_profiles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechProfileCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    deactivate_speech_profiles_api_settings_ai_speech_profiles_deactivate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+        };
+    };
+    update_speech_profile_api_settings_ai_speech_profiles__profile_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeechProfileUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeechProfile"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_speech_profile_api_settings_ai_speech_profiles__profile_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    activate_speech_profile_api_settings_ai_speech_profiles__profile_id__activate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reveal_speech_profile_key_api_settings_ai_speech_profiles__profile_id__key_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    test_speech_profile_api_settings_ai_speech_profiles__profile_id__test_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                profile_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TestResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     ai_status_api_settings_ai_status_get: {
         parameters: {
             query?: never;
@@ -10856,6 +11618,39 @@ export interface operations {
             header?: never;
             path: {
                 task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_audio_api_tts__name__get: {
+        parameters: {
+            query?: {
+                full?: boolean;
+            };
+            header?: never;
+            path: {
+                name: string;
             };
             cookie?: never;
         };

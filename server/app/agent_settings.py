@@ -72,6 +72,8 @@ PARAMS: tuple[ParamSpec, ...] = (
               "float", PLANNER_TIMEOUT_DEFAULT, 30, 600, unit="秒"),
     ParamSpec("kp_tool_loop_max_steps", "KP 工具循环最多轮数", "KP 一段叙事里调用工具的最多轮数，超过后要求直接收束本轮。",
               "int", KP_TOOL_LOOP_STEPS_DEFAULT, 4, 40, unit="轮"),
+    ParamSpec("trace_capture_payload", "轨迹记录完整输入输出", "开启时在调用轨迹中保留裁剪后的输入消息、模型响应与工具入参/结果，供 KP 面板排查与回放。",
+              "bool", True),
 )
 PARAMS_BY_KEY = {p.key: p for p in PARAMS}
 
@@ -127,6 +129,7 @@ class AgentSettings:
     checks_use_fast_model: bool
     planner_timeout_seconds: float
     kp_tool_loop_max_steps: int
+    trace_capture_payload: bool
     context_preset: str
     overrides: dict[str, Any]
 
