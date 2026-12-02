@@ -563,7 +563,9 @@ def _build_kp_tool_executor(
             masker=npc_identity.build_masker(db, session_id, module),
         )
         return kp_tools.ToolOutcome(
-            "台词已作为气泡展示给玩家（续写时不要复述这句话）。", chunks=chunks,
+            "台词已作为气泡展示给玩家。若无需补充新的环境变化或关键动作，"
+            "可直接简短收尾（1-2 句）或就此停笔把回合交给玩家；严禁复述台词或重复前文已写过的环境细节。",
+            chunks=chunks,
         )
 
     async def _h_start_combat(name, kv):
@@ -595,7 +597,10 @@ def _build_kp_tool_executor(
             target=kv.get("target", ""), verb=kv.get("verb", ""),
         )
         return kp_tools.ToolOutcome(
-            f"该 NPC 已行动/开口（台词已直接展示给玩家，续写时不要复述）：{response}", chunks=chunks,
+            f"该 NPC 已行动/开口（台词已直接展示给玩家）：{response}\n"
+            "若当前无需补充新的环境变化或关键动作，可直接简短收尾（1-2 句）或就此停笔把回合交给玩家；"
+            "严禁复述台词，也不要重复前文已经写过的景物与环境细节。",
+            chunks=chunks,
         )
 
     async def _h_scene_change(name, kv):
@@ -605,7 +610,11 @@ def _build_kp_tool_executor(
             kv.get("movers", ""), player_char, teammates,
         )
         if sid:
-            return kp_tools.ToolOutcome(note or f"ok：场景已切换至 {_scene_name(module, sid)}", chunks=chunks)
+            base = note or f"ok：场景已切换至 {_scene_name(module, sid)}"
+            return kp_tools.ToolOutcome(
+                base + "（若前文已描写过此地格局，不要重头再写一遍，只写刚抵达后的新发现或变化。）",
+                chunks=chunks,
+            )
         return kp_tools.ToolOutcome(note or "场景引用无法解析或未变化（保持当前场景）。", chunks=chunks)
 
     async def _h_flag(name, kv):

@@ -155,3 +155,51 @@ def test_npc_意图前置不满足时只说台词不落对象账本(tmp_path, mo
     rows = db.query(IntentHistory).filter(IntentHistory.session_id == session.id).all()
     assert len(rows) == count + 1
     assert rows[-1].verb in ("", None) and not rows[-1].target
+
+
+def test_清洗NPC台词剥离括号舞台动作与多余引号():
+    from app.services.npc_runtime import _clean_npc_dialogue
+
+    raw = "（把手电光稍微偏开，眼睛缓了一下才看向他）\n\n对，学生。天黑了就没再动。"
+    assert _clean_npc_dialogue(raw, "香澄澪") == "对，学生。天黑了就没再动。"
+    assert _clean_npc_dialogue("（压低声音）别往两边看。", "香澄澪") == "别往两边看。"
+    assert _clean_npc_dialogue("*叹气* 走右边吧。", "香澄澪") == "走右边吧。"
+    assert _clean_npc_dialogue("香澄澪：“右边这道，别离开路面。”", "香澄澪") == "右边这道，别离开路面。"
+    # fail-open：如果整句只有括号动作，不掏空
+    assert _clean_npc_dialogue("（沉默点头）", "香澄澪") == "（沉默点头）"
+
+
+def test_npc_context隔离KP旁白角色并注入目标与地点(tmp_path):
+    """KP 旁白与其他角色言行必须进 user，只有当前 NPC 自己的历史台词进 assistant。"""
+    from app.ai.context import build_npc_context
+    from app.models import EventLog
+
+    db = _db(tmp_path)()
+    module, hero, session = _seed(db)
+    module.npcs = [{
+        "id": "butler", "name": "管家", "description": "年老的管家",
+        "personality": "克制寡言", "initial_location": "s1",
+        "goals": ["阻止外人靠近地下室"],
+    }]
+    db.commit()
+    events = [
+        EventLog(session_id=session.id, sequence_num=1, event_type="narration",
+                 content="门厅里灰尘很厚，吊灯微微晃动。", actor_name="KP", metadata_={"scene_id": "s1"}),
+        EventLog(session_id=session.id, sequence_num=2, event_type="dialogue",
+                 content="这里平时有人住吗？", actor_id=hero.id, actor_name=hero.name, metadata_={"scene_id": "s1"}),
+        EventLog(session_id=session.id, sequence_num=3, event_type="dialogue",
+                 content="老爷走后就空着了。", actor_id="butler", actor_name="管家", metadata_={"scene_id": "s1"}),
+        EventLog(session_id=session.id, sequence_num=4, event_type="narration",
+                 content="窗外起了风。", actor_name="KP", metadata_={"scene_id": "s1"}),
+    ]
+    msgs = build_npc_context("butler", session, module, events, trigger_context="玩家追问地下室")
+    sys_text = msgs[0]["content"]
+    assert "阻止外人靠近地下室" in sys_text
+    assert "门厅" in sys_text
+    assert "括号动作" in sys_text
+    # KP 旁白绝不能落进 assistant（否则 NPC 模仿并复读旁白）
+    assistant_msgs = [m["content"] for m in msgs if m["role"] == "assistant"]
+    user_msgs = [m["content"] for m in msgs if m["role"] == "user"]
+    assert assistant_msgs == ["老爷走后就空着了。"]
+    assert any("门厅里灰尘很厚" in u for u in user_msgs)
+    assert any("窗外起了风" in u for u in user_msgs)

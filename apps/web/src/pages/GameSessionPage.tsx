@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { api, connectSSE, getServerUrl } from '../api/client'
 import { runLiveSession, type LiveGoneError } from '@/lib/liveSession'
 import { LiveGoneNotice } from '../components/game/LiveGoneNotice'
+import { InlineMd } from '../components/game/InlineMd'
 import { HistorySearchModal } from '../components/game/HistorySearchModal'
 import { useSceneVisuals } from '@/features/game-session/useSceneVisuals'
 import { useSessionBgm } from '@/features/game-session/useBgm'
@@ -163,17 +164,6 @@ const ILLUST_LABELS: Record<string, string> = {
 }
 
 // NPC 气泡按角色名派生一个稳定色相（写入 --npc-hue），同一 NPC 颜色一致、不同 NPC 微有区分
-// 行内 markdown：把加粗/斜体等渲染出来，但 p 退化为 span 以贴合气泡（不换行、不留段距）。
-function InlineMd({ text }: { text: string }) {
-  return (
-    <ReactMarkdown
-      remarkPlugins={[remarkGfm]}
-      components={{ p: ({ children }) => <>{children}</> }}
-    >
-      {text}
-    </ReactMarkdown>
-  )
-}
 
 // diceAccent / outcomeLabel 已移到 CheckResultCard 同文件，供结果卡与对抗卡/连射卡共用。
 

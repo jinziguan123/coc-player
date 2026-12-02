@@ -4418,8 +4418,17 @@ button.chip, .chip-btn { cursor: pointer; }
   /* 直角那一角是指向头像的「尾巴」。头像改为顶对齐（紧跟名字下方）后，
      尾巴也从左下挪到左上，否则它指着头像下方的空气。 */
   border-radius: 0 4px 4px 4px;
-  line-height: 1.7;
+  line-height: 1.75;
   box-shadow: 0 1px 4px var(--shadow-color);
+}
+
+/* 气泡内多段台词：单段零额外留白，多段保留自然换行与轻段距 */
+.inline-md-p {
+  display: block;
+  white-space: pre-line;
+}
+.inline-md-p + .inline-md-p {
+  margin-top: 0.45em;
 }
 
 /* 行动/协助（emote）：与对话气泡区分——斜体、虚线框、低饱和，表示"做了某事"而非说话 */

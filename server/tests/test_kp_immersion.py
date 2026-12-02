@@ -726,3 +726,12 @@ def test_解析schema按称呼判性别而不是按外观():
     assert "称呼" in line or "身份关系" in line
     assert "妻子" in line          # 给出具体判据，别只说「判断一下」
     assert "外文译名" in line or "别按" in line
+
+
+def test_kp提示词强调先立画面与单人局统一用你():
+    from app.ai.prompts.kp_system import KP_DICE_CONTINUATION_PROMPT, KP_SYSTEM_PROMPT
+
+    assert "先立画面" in KP_SYSTEM_PROMPT
+    assert "只写本轮的新变化" in KP_SYSTEM_PROMPT
+    assert "单人局" in KP_SYSTEM_PROMPT and "绝不中途切换成「他/她」" in KP_SYSTEM_PROMPT
+    assert "单人局" in KP_DICE_CONTINUATION_PROMPT and "绝不把玩家改称「他/她」" in KP_DICE_CONTINUATION_PROMPT

@@ -129,6 +129,7 @@ _record_npc_say_memory = turn_context._record_npc_say_memory
 _snap_offset = turn_context._snap_offset
 _remap_marks_after_rewrite = turn_context._remap_marks_after_rewrite
 _recent_seen_text = turn_context._recent_seen_text
+_recent_kp_narrations = turn_context._recent_kp_narrations
 _validate_and_patch_narration = turn_context._validate_and_patch_narration
 _scene_title = turn_context._scene_title
 _latest_player_input = turn_context._latest_player_input
@@ -439,7 +440,9 @@ async def _run_narration_stage(
             seen_context=_recent_seen_text(events or []), turn_inputs=turn_inputs,
             on_start=_validator_note(session_id),
             settled_checks=_settled_checks_context(events or []),
-            party_names=party_names, location_context=location_guard, **extra,
+            party_names=party_names, location_context=location_guard,
+            recent_narrations=_recent_kp_narrations(events or []),
+            **extra,
         )
 
     def persist():

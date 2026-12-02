@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 
 from sqlalchemy.orm import Session
 
@@ -27,6 +28,49 @@ _apply_world_memory = turn_context._apply_world_memory
 
 #: 单个 NPC 回应的墙钟上限。超时视为本回合没有回应，不阻塞 KP/工具循环。
 NPC_RESPONSE_TIMEOUT_SECONDS = 30.0
+
+# 独占一行的括号 / 星号舞台指示（如「（把手电光稍微偏开，眼睛缓了一下才看向他）」「*压低声音*」）。
+_STAGE_DIR_LINE_RE = re.compile(
+    r"(?m)^[ \t　]*(?:[（(][^）)\n]{1,80}[）)]|\*[^*\n]{1,60}\*)[ \t　]*(?:\n|$)"
+)
+# 行首紧贴台词的括号舞台指示（如「（压低声音）别往两边看。」）。
+_LEADING_STAGE_DIR_RE = re.compile(
+    r"^[ \t　]*(?:[（(][^）)\n]{1,60}[）)]|\*[^*\n]{1,40}\*)[ \t　]*"
+)
+_QUOTE_PAIRS = (("“", "”"), ('"', '"'), ("「", "」"), ("『", "』"))
+
+
+def _clean_npc_dialogue(raw: str, speaker_name: str = "") -> str:
+    """确定性清洗 NPC 台词：剥掉模型偷塞的括号舞台动作、名字前缀与多余外层引号。
+
+    fail-open：如果清洗后把整句话掏空（例如 NPC 真的只回了一句括号内容），保留原文本。
+    """
+    orig = (raw or "").strip()
+    if not orig:
+        return ""
+    text = _STAGE_DIR_LINE_RE.sub("", orig).strip()
+    # 行首紧贴台词的括号/星号动作指示：循环剥（防连续两段括号）
+    while True:
+        nxt = _LEADING_STAGE_DIR_RE.sub("", text, count=1).strip()
+        if not nxt or nxt == text:
+            break
+        text = nxt
+    # 偶发带名字前缀（如「香澄澪：别走那边」）
+    if speaker_name:
+        prefix_re = re.compile(rf"^{re.escape(speaker_name)}\s*[:：]\s*")
+        stripped = prefix_re.sub("", text, count=1).strip()
+        if stripped:
+            text = stripped
+    # 剥成对的外层引号（气泡本身即引号）
+    for left, right in _QUOTE_PAIRS:
+        if len(text) >= 2 and text.startswith(left) and text.endswith(right):
+            inner = text[1:-1].strip()
+            if inner and right not in inner[:-1]:
+                text = inner
+                break
+    # 压缩多余连续空行
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text or orig
 
 
 logger = logging.getLogger(__name__)
@@ -69,7 +113,7 @@ class NpcRuntime:
             db=self.db, npc_id=npc_id,
         )
         try:
-            line = await asyncio.wait_for(
+            raw_line = await asyncio.wait_for(
                 NPCAgent(self.llm, npc_id).respond(bundle.for_model()),
                 timeout=NPC_RESPONSE_TIMEOUT_SECONDS,
             )
@@ -79,6 +123,7 @@ class NpcRuntime:
         except Exception:
             agent_trace.finish(trace, outcome="error")
             raise
+        line = _clean_npc_dialogue(raw_line, speaker_name=state.name)
         # 玩家还没认出这东西时，气泡不能替他报出真名；这句台词本身也要参与判据，
         # 因为他可能在这一句里自报家门。
         shown_name = npc_identity.build_masker(

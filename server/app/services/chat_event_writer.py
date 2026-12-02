@@ -274,7 +274,7 @@ def persist_narration(
             event_order.append((offset, ev.id))
 
     def _add_narr(text: str, offset: int) -> None:
-        t = text.rstrip()
+        t = text.strip()
         if t:
             ev = session_service.add_event(
                 db, session_id, "narration", t, actor_name="KP", group=_group_at(offset),

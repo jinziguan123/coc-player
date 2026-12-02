@@ -430,11 +430,32 @@ def _recent_seen_text(events: list | None, limit: int = 6) -> str:
     return "\n".join(reversed(seen))
 
 
+def _recent_kp_narrations(events: list | None, limit: int = 3) -> list[str]:
+    """提取最近几条公开 KP 旁白，供叙事润色器检测跨回合环境复读。"""
+    if not events:
+        return []
+    out: list[str] = []
+    for ev in reversed(events):
+        if getattr(ev, "event_type", None) != "narration":
+            continue
+        vis = getattr(ev, "visibility", None) or []
+        if "kp" in vis:
+            continue
+        txt = (getattr(ev, "content", "") or "").strip()
+        if txt:
+            out.append(txt)
+        if len(out) >= limit:
+            break
+    out.reverse()
+    return out
+
+
 async def _validate_and_patch_narration(
     llm, plan: turn_planner.TurnPlan | None, result: list,
     event_order: list | None = None, seen_context: str = "", turn_inputs: str = "",
     on_start=None, party_names=None, location_context: str = "",
     settled_checks: str = "", report: dict | None = None,
+    recent_narrations: list[str] | None = None,
 ) -> None:
     """校验本轮旁白是否违反裁定计划的硬约束（泄露 do_not_reveal / 汇报体+内部标识泄露），
     违反则用改写版本替换落库文本，防止违规内容永久留在会话记录里。
@@ -455,9 +476,15 @@ async def _validate_and_patch_narration(
         )
     elif report is not None:
         report["status"] = "skipped"
-    # 去口癖编辑器：不依赖 plan，任何路径的落库版本都过一遍（fail-open，见 style_editor）。
+    # 叙事润色器（去口癖 + 删环境复读 + 理顺单人局人称）：不依赖 plan，任何路径都过一遍。
+    roster = [str(n).strip() for n in (party_names or ()) if str(n).strip()]
+    solo_player_name = roster[0] if len(roster) == 1 else ""
     from app.services import style_editor
-    await style_editor.polish_result(llm, result, event_order, on_start=on_start)
+    await style_editor.polish_result(
+        llm, result, event_order, on_start=on_start,
+        recent_narrations=recent_narrations,
+        solo_player_name=solo_player_name,
+    )
 
 
 async def _validate_only(

@@ -1876,10 +1876,9 @@ def _assemble_kp_messages(
         if simile >= SIMILE_PER_KILO:
             notes.append(
                 f"前文旁白平均每千字用了约 {simile:.1f} 处「像……」「像是/仿佛……」式的比喻"
-                "（人写的文本不到 1 处），多数是给完一处观察又替玩家猜一层"
-                "（「像是有人把话咽了回去」「像在缝住什么」）。这也是口头禅：本轮起观察给完就停，"
-                "把声音、形状、变化写具体，让玩家自己猜。本轮旁白和台词里不要出现"
-                "「像」「像是」「仿佛」「如同」「宛如」这些字。"
+                "（人写的文本不到 1 处），多数是给完一处观察又替玩家猜一层心理或意图"
+                "（「像是有人把话咽了回去」「像在缝住什么」）。本轮起收住这类揣测套话："
+                "只保留一眼能看懂整体画面的精准比喻，其余直接写清楚声音、形状与变化，让玩家自己判断。"
             )
         # 「某种 / 有什么东西」：不肯把东西写实，拿模糊量词顶上。按次数不按密度，同否定对比。
         vague = count_vague(recent_narration)
@@ -1988,6 +1987,51 @@ def _fit_agent_events(events: list[EventLog], max_tokens: int) -> list[EventLog]
     return kept
 
 
+def _npc_events_to_messages(
+    events: list[EventLog],
+    npc_id: str,
+    npc_name: str,
+) -> list[dict]:
+    """把可见事件转成 NPC 视角的对话消息。
+
+    关键隔离：只有该 NPC **自己**说过的话走 ``role="assistant"``（且不包「姓名：“…”」外框）；
+    KP 的旁白与他人的言行一律走 ``role="user"``。此前复用 ``_events_to_messages`` 会把 KP 的
+    长篇环境描写标成 assistant，导致 NPC 把旁白当成自己刚说过的话，疯狂模仿句式并复读景物。
+    """
+    raw: list[dict] = []
+    for ev in events:
+        if ev.event_type in ("system", "ooc", "dice"):
+            continue
+        content = (ev.content or "").strip()
+        if not content:
+            continue
+        if ev.event_type == "dialogue" and (
+            (ev.actor_id and ev.actor_id == npc_id)
+            or (not ev.actor_id and npc_name and (ev.actor_name or "").strip() == npc_name)
+        ):
+            raw.append({"role": "assistant", "content": content})
+        elif ev.event_type == "narration":
+            raw.append({"role": "user", "content": f"[眼前情况] {content}"})
+        elif ev.event_type == "dialogue":
+            speaker = (ev.actor_name or "对方").strip()
+            safe = input_guard.sanitize_player_text(content)
+            raw.append({"role": "user", "content": f"[{speaker}] “{safe}”"})
+        elif ev.event_type == "action":
+            speaker = (ev.actor_name or "对方").strip()
+            safe = input_guard.sanitize_player_text(content)
+            raw.append({"role": "user", "content": f"[{speaker} 动作] {safe}"})
+    merged: list[dict] = []
+    for msg in raw:
+        if merged and merged[-1]["role"] == msg["role"]:
+            merged[-1] = {
+                **merged[-1],
+                "content": merged[-1]["content"] + "\n" + msg["content"],
+            }
+        else:
+            merged.append(msg)
+    return merged
+
+
 def build_npc_context(
     npc_id: str,
     session: GameSession,
@@ -2003,21 +2047,35 @@ def build_npc_context(
              if c.get("id") == npc_id),
             None,
         )
+    flags = _active_flags(session)
     if not npc_def:
         npc_def = {"name": "未知NPC", "description": "", "personality": "", "secrets": ""}
     else:
         # 按当前剧情 flags 解析到 NPC 的当前样貌（如已暴露→敌对、已死亡）。
-        npc_def = _resolve_state(npc_def, _active_flags(session))
+        npc_def = _resolve_state(npc_def, flags)
 
     def _as_text(v) -> str:
-        return "\n".join(v) if isinstance(v, list) else (v or "")
+        return "\n".join(str(x) for x in v if str(x).strip()) if isinstance(v, list) else (v or "")
+
+    # 信息隔离：NPC 只看「自己所在场景」发生的事，外加显式指向它的事件（visibility 含 npc_id）。
+    # 这样一个 NPC 不会知道玩家在别处场景的言行。未打场景戳的旧事件（无 metadata.scene_id）
+    # 仍放行以兼容在途存档。注：同一场景内 NPC「到场前」的事件暂不过滤（更细的在场时序留待后续）。
+    npc_scene = npc_def.get("initial_location") or session.current_scene_id
+    scene_obj = _find_scene(module, npc_scene)
+    scene_label = (
+        (scene_obj.get("title") or scene_obj.get("name") or "当前场景")
+        if scene_obj else "当前场景"
+    )
+    npc_name = npc_def.get("name", "未知")
 
     system_content = NPC_SYSTEM_PROMPT.format(
         rule_system=module.rule_system.upper(),
-        npc_name=npc_def.get("name", "未知"),
+        npc_name=npc_name,
+        current_scene=scene_label,
         npc_description=npc_def.get("description", ""),
         npc_background=_as_text(npc_def.get("background")) or "（无特别记述）",
         npc_personality=npc_def.get("personality", "普通人"),
+        npc_goals=_as_text(npc_def.get("goals")) or "（按当下处境与性格自然应对）",
         npc_secrets=_as_text(npc_def.get("secrets")) or "无",
     )
 
@@ -2031,11 +2089,6 @@ def build_npc_context(
             system_content += "\n\n" + self_memory
     except Exception:
         logger.exception("世界记忆注入 NPC 上下文失败（忽略）: npc=%s", npc_id)
-
-    # 信息隔离：NPC 只看「自己所在场景」发生的事，外加显式指向它的事件（visibility 含 npc_id）。
-    # 这样一个 NPC 不会知道玩家在别处场景的言行。未打场景戳的旧事件（无 metadata.scene_id）
-    # 仍放行以兼容在途存档。注：同一场景内 NPC「到场前」的事件暂不过滤（更细的在场时序留待后续）。
-    npc_scene = npc_def.get("initial_location") or session.current_scene_id
 
     def _npc_can_see(ev: EventLog) -> bool:
         if ev.visibility and npc_id in ev.visibility:
@@ -2051,13 +2104,15 @@ def build_npc_context(
     visible_events = _fit_agent_events(visible_events[-20:], NPC_EVENT_TOKEN_CAP)
 
     messages = [{"role": "system", "content": system_content}]
-    player_cid = session.player_character_id
-    messages.extend(_events_to_messages(visible_events, primary_char_id=player_cid))
+    messages.extend(_npc_events_to_messages(visible_events, npc_id=npc_id, npc_name=npc_name))
 
     if trigger_context:
         messages.append({
             "role": "user",
-            "content": "[场景] " + trigger_context + "\n请以你的角色身份回应。",
+            "content": (
+                "[此刻触发] " + trigger_context
+                + "\n请直接以你的角色身份用简短口语回应（1–3 句为主，不要写括号动作描写，不要复述环境）。"
+            ),
         })
 
     return messages
