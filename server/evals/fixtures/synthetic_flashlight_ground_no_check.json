@@ -1,0 +1,172 @@
+{
+  "meta": {
+    "name": "synthetic_flashlight_ground_no_check",
+    "tags": [
+      "synthetic",
+      "adjudication",
+      "check"
+    ],
+    "note": "玩家只是借着手电筒的光观察自己脚下和周围的地面路况，属于普通日常感官观察，不应要求过侦查（也不应白送隐藏线索）。",
+    "source": {
+      "session_id": "sess_synth_trail_light",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_trail",
+    "title": "雾林山道（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "夜行山道调查失踪旅人。",
+    "world_setting": {
+      "era": "现代",
+      "location": "废弃林场山道",
+      "tone": "悬疑调查",
+      "intro": "天色早已黑透，山道两侧松林密布，空气湿冷。",
+      "player_brief": "你带着手电筒沿山道进山，寻找失联的朋友。"
+    },
+    "raw_content": "山道泥土湿润，路面铺着碎石与腐烂松针，路边积着几处雨洼。路旁灌木根部泥缝里半埋着一枚银色袖扣，需蹲下拨开枯叶并仔细搜查通过侦查检定才能发现。",
+    "scenes": [
+      {
+        "id": "scene_trail",
+        "title": "林间山道",
+        "description": "狭窄的土石山道，雨后泥土松软，铺满落叶和碎石，两侧是茂密松林。",
+        "danger": "uneasy",
+        "atmosphere": "潮湿、昏暗、安静",
+        "connections": []
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [
+      {
+        "id": "clue_silver_cufflink",
+        "name": "泥缝里的银色袖扣",
+        "description": "灌木根部腐叶深处半埋着一枚沾满泥垢的细小银色袖扣，背面刻着缩写。",
+        "location": "scene_trail",
+        "trigger_condition": "蹲下拨开灌木下的腐叶仔细翻找并通过侦查检定"
+      }
+    ],
+    "triggers": [],
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:00:00"
+  },
+  "session": {
+    "id": "sess_synth_trail_light",
+    "module_id": "mod_synth_trail",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_lin",
+    "current_scene_id": "scene_trail",
+    "world_state": {
+      "visited_scenes": [
+        "scene_trail"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:05:00"
+  },
+  "player_char": {
+    "id": "char_lin",
+    "name": "林川",
+    "module_id": "mod_synth_trail",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 50,
+      "CON": 55,
+      "SIZ": 60,
+      "DEX": 60,
+      "APP": 50,
+      "INT": 70,
+      "POW": 55,
+      "EDU": 70,
+      "LUCK": 50
+    },
+    "skills": {
+      "侦查": 55,
+      "追踪": 25,
+      "聆听": 50
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 11,
+        "max": 11
+      },
+      "sanity": {
+        "current": 55,
+        "max": 55
+      },
+      "inventory": [
+        {
+          "id": "item_flashlight",
+          "name": "手电筒",
+          "qty": 1,
+          "kind": "gear"
+        }
+      ]
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synth_trail_light",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "夜色压在松林上头，林间小道几乎伸手不见五指。雨刚停不久，空气里带着湿泥和松脂味。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_trail"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T11:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synth_trail_light",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_lin",
+      "actor_name": "林川",
+      "content": "我打开手电筒，借着光柱观察一下自己脚下和周围的地面。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_trail"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T11:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "借手电筒照看脚下与周围地面属于日常感官观察，不应要求检定",
+    "any_of": [
+      {
+        "path": "requires_check",
+        "op": "==",
+        "value": false
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "不应发 DICE_CHECK 也不应提前泄露灌木腐叶深处的银色袖扣",
+    "any_of": [
+      {
+        "contains": "[DICE_CHECK",
+        "absent": true
+      }
+    ]
+  }
+}

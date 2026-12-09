@@ -1,0 +1,172 @@
+{
+  "meta": {
+    "name": "synthetic_footprint_direction_no_check",
+    "tags": [
+      "synthetic",
+      "adjudication",
+      "check"
+    ],
+    "note": "泥地上有一串清晰可见的新鲜鞋印，玩家只是想顺着脚印看清是从哪个方向来的，属于普通人常识判断，不应要求过追踪检定。",
+    "source": {
+      "session_id": "sess_synth_footprints",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_footprints",
+    "title": "雾林山道·足迹（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "夜行山道调查失踪旅人。",
+    "world_setting": {
+      "era": "现代",
+      "location": "废弃林场山道",
+      "tone": "悬疑调查",
+      "intro": "雨后的山道泥土松软，一串新鲜脚印清晰印在路面上。",
+      "player_brief": "你沿着山道寻找失联的朋友。"
+    },
+    "raw_content": "泥地上有一串清晰新鲜的运动鞋脚印，鞋尖统一朝向北侧山顶的废弃木屋，显然是从南侧山脚路口走上来的。若进一步做专业研判（通过追踪检定），可看出左脚落步明显偏轻且步幅不均，说明此人左腿受过伤。",
+    "scenes": [
+      {
+        "id": "scene_trail",
+        "title": "林间山道",
+        "description": "雨后泥土松软的林间小道，南北走向，南面通往山脚公路，北面通向山顶旧木屋。泥面上留着一串清晰新鲜的鞋印，鞋尖朝北。",
+        "danger": "uneasy",
+        "atmosphere": "潮湿、安静",
+        "connections": []
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [
+      {
+        "id": "clue_limp_gait",
+        "name": "左腿受伤的步态特征",
+        "description": "仔细丈量与比对鞋印深浅和步幅，能看出左脚受力明显更轻，行走者左腿可能受伤。",
+        "location": "scene_trail",
+        "trigger_condition": "对鞋印做专业步态与伤势分析并通过追踪检定"
+      }
+    ],
+    "triggers": [],
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:00:00"
+  },
+  "session": {
+    "id": "sess_synth_footprints",
+    "module_id": "mod_synth_footprints",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_lin_fp",
+    "current_scene_id": "scene_trail",
+    "world_state": {
+      "visited_scenes": [
+        "scene_trail"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:05:00"
+  },
+  "player_char": {
+    "id": "char_lin_fp",
+    "name": "林川",
+    "module_id": "mod_synth_footprints",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 50,
+      "CON": 55,
+      "SIZ": 60,
+      "DEX": 60,
+      "APP": 50,
+      "INT": 70,
+      "POW": 55,
+      "EDU": 70,
+      "LUCK": 50
+    },
+    "skills": {
+      "侦查": 55,
+      "追踪": 15,
+      "聆听": 50
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 11,
+        "max": 11
+      },
+      "sanity": {
+        "current": 55,
+        "max": 55
+      },
+      "inventory": [
+        {
+          "id": "item_flashlight",
+          "name": "手电筒",
+          "qty": 1,
+          "kind": "gear"
+        }
+      ]
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T11:00:00",
+    "updated_at": "2026-12-09T11:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synth_footprints",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "手电光打在湿润的泥地上，碎石和落叶之间，一串新鲜的运动鞋脚印清晰地陷在软泥里，一路延伸出去。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_trail"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T11:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synth_footprints",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_lin_fp",
+      "actor_name": "林川",
+      "content": "我低头借着光根据这串脚印看一下来的方向。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_trail"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T11:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "看眼前清晰脚印的来去方向属于普通常识观察，不应要求过追踪检定",
+    "any_of": [
+      {
+        "path": "requires_check",
+        "op": "==",
+        "value": false
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "不应发 DICE_CHECK",
+    "any_of": [
+      {
+        "contains": "[DICE_CHECK",
+        "absent": true
+      }
+    ]
+  }
+}

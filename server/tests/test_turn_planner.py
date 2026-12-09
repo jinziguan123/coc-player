@@ -838,3 +838,33 @@ def test_正常计划不拆外壳_外层字段多于内层时保持原样():
     data = {"player_intent": "看壁画", "requires_check": True, "check": {"skill": "侦查"},
             "scene_policy": {"moves": []}}
     assert _unwrap_plan_envelope(data) is data
+
+
+def test_turn_plan_prompt_校准日常感官与技能真实门槛(db_factory):
+    """规划器必须具备「失败合理性检验 + 日常感官豁免 + 技能真实门槛」，
+    且规则书自动召回片段不得暗示必须发起检定。"""
+    db = db_factory()
+    module, hero, session = _seed(db)
+    ev = EventLog(
+        session_id=session.id,
+        sequence_num=1,
+        event_type="action",
+        actor_id=hero.id,
+        actor_name="调查员",
+        content="我借着手电筒的光看看脚下的地面和脚印方向",
+    )
+    msgs = turn_planner.build_turn_plan_messages(
+        session,
+        module,
+        hero,
+        [ev],
+        rule_excerpts=[{"text": "追踪：用于在野外追踪模糊足迹。"}],
+    )
+    text = "\n".join(m["content"] for m in msgs)
+    assert "失败合理性检验" in text
+    assert "侦查 ≠ 普通看一眼" in text
+    assert "追踪 ≠ 看脚印朝向" in text
+    assert "召回某条技能说明不代表本轮就必须发起该检定" in text
+    # requires_check=false 时，计划消息应提示 KP 不要画蛇添足追加无谓检定
+    plan_msg = turn_planner.build_turn_plan_message(turn_planner.TurnPlan(requires_check=False))["content"]
+    assert "不要额外追加无谓检定" in plan_msg
