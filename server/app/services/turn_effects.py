@@ -140,11 +140,23 @@ def _tick_madness_recovery(
 # 转成同样的工具调用（app.ai.text_tool_adapter）——执行逻辑只此一份，不复制。
 
 
+#: 仅后端结算与幂等使用的 pending 字段，不下发进公开事件元数据或 SSE 广播，防止浏览器端剧透。
+_PRIVATE_PENDING_KEYS = frozenset({"source", "beat", "san_key", "san_results", "check_results"})
+
+
+def _public_check_meta(pending: dict) -> dict:
+    return {
+        "check_request": True,
+        **{k: v for k, v in pending.items() if k not in _PRIVATE_PENDING_KEYS},
+    }
+
+
 async def _exec_san_check(
     db: Session, session_id: str, game_session: GameSession, kv: dict,
     player_char: Character, teammates: list[Character] | None,
     scope: list[Character] | None = None,
     pre_gen_seq: int | None = None,
+    extra_prose: str = "",
 ) -> tuple[list[str], list[str], bool]:
     """执行一条理智检定：真人挂待投请求，AI 角色自动结算。
 
@@ -160,8 +172,12 @@ async def _exec_san_check(
     module = db.get(Module, game_session.module_id)
     source = _canonical_san_source(module, game_session.current_scene_id, source)
     # 玩家投骰前唯一能看到的解释就是这张卡：不给缘由，屏幕上就只剩一句「请你投个理智」。
-    # KP 没写 reason 时退回恐怖源文本（幂等键先还原成模组写的 trigger）。
-    reason = (kv.get("reason") or "").strip() or dice_runtime._san_source_label(module, source)
+    # KP 没写 reason 时退回恐怖源文本（幂等键先还原成模组写的 trigger），再统一过防剧透守卫——
+    # 若命中未揭示怪物名/事件标题/线索名则宁可隐藏该行，也不在投骰卡上剧透。
+    raw_reason = (kv.get("reason") or "").strip() or dice_runtime._san_source_label(module, source)
+    reason = npc_identity.sanitize_player_check_text(
+        db, session_id, game_session, module, raw_reason, extra_prose=extra_prose,
+    )
     targets = _resolve_san_targets(
         kv.get("chars"), player_char, teammates, game_session, scope,
         default_targets=turn_context.turn_actor_chars(
@@ -240,7 +256,7 @@ async def _exec_san_check(
             tchar.name, rule_options_service.ruleset(db, game_session).check.display_skill_name("SAN"),
             "normal",
         )
-        meta = {"check_request": True, **pending}
+        meta = _public_check_meta(pending)
         ev = session_service.add_event(
             db, session_id, "system", prompt_text, actor_name="系统", metadata=meta,
         )
@@ -781,6 +797,7 @@ async def _exec_dice_check(
     kv: dict, player_char: Character, teammates: list[Character] | None,
     scope: list[Character] | None = None,
     extra: dict | None = None,
+    extra_prose: str = "",
 ) -> tuple[list[str], list[str], bool, bool | None]:
     """执行一条技能检定。返回 (chunks, 回灌 KP 的结果描述, 是否挂成「待玩家投骰」)。
 
@@ -811,10 +828,17 @@ async def _exec_dice_check(
     source = (kv.get("source") or "").strip()
     bonus, penalty = _parse_bonus_penalty(kv)
     # 奖惩骰的理由：奖惩骰实打实地改了成败概率，玩家有权知道凭什么加。
+    # 原始文案留给规则渠道归一（判断是否与疯狂/升档重复），展示前过防剧透守卫。
     modifier_reason = (kv.get("modifier_reason") or "").strip()
-    # 「凭什么要我投这个骰」：只认 KP 明写的 reason。source 是**检定针对的对象**（「书桌暗格」），
-    # 玩家还没发现它时把它印在卡上就等于替 KP 剧透，不做兜底。
-    reason = (kv.get("reason") or "").strip()
+    public_modifier_reason = npc_identity.sanitize_player_check_text(
+        db, session_id, game_session, module, modifier_reason, extra_prose=extra_prose,
+    )
+    # 「凭什么要我投这个骰」：只认 KP 明写的 reason，并过防剧透守卫。source 是**检定针对的对象**
+    # （「书桌暗格」），玩家还没发现它时把它印在卡上就等于替 KP 剧透，不做兜底。
+    reason = npc_identity.sanitize_player_check_text(
+        db, session_id, game_session, module, (kv.get("reason") or "").strip(),
+        extra_prose=extra_prose,
+    )
 
     # 群检：char=在场/全体 或 chars=<名单> → 在场成员各自检定。公开骰遵守控制权：
     # AI 席立即自动投，真人席逐人挂待投；暗投仍全部自动结算，避免无人可见却卡住流程。
@@ -858,7 +882,7 @@ async def _exec_dice_check(
             c_bonus, c_penalty = _pool(c)
             rc, rd, succeeded, fumbled = await _auto_roll_check(
                 db, session_id, game_session, module, cdata, c.name, False,
-                skill_name, difficulty, blind, source, c_bonus, c_penalty, modifier_reason,
+                skill_name, difficulty, blind, source, c_bonus, c_penalty, public_modifier_reason,
                 gate=False, char_id=c.id,
             )
             last_event_id = next(
@@ -895,7 +919,7 @@ async def _exec_dice_check(
                 "reason": reason,
                 "bonus": c_bonus,
                 "penalty": c_penalty,
-                "modifier_reason": modifier_reason,
+                "modifier_reason": public_modifier_reason,
                 "check_batch_id": batch_id,
                 "check_results": list(descs),
                 "check_any_success": group_any_success,
@@ -905,9 +929,9 @@ async def _exec_dice_check(
                 pending.update(extra)
             session_service.add_pending_check(db, session_id, pending)
             prompt_text = _check_prompt_text(
-                c.name, skill_name, difficulty, c_bonus, c_penalty, modifier_reason,
+                c.name, skill_name, difficulty, c_bonus, c_penalty, public_modifier_reason,
             )
-            meta = {"check_request": True, **pending}
+            meta = _public_check_meta(pending)
             ev = session_service.add_event(
                 db, session_id, "system", prompt_text, actor_name="系统", metadata=meta,
             )
@@ -922,7 +946,7 @@ async def _exec_dice_check(
     )
     # 检定卡是玩家可见面：玩家还没认出来的 NPC 用对外称呼。真名留给回灌 KP 的描述——
     # KP 得知道自己在给谁投骰，喂它「不明存在」只会把它自己也绕晕。
-    shown_name = npc_identity.build_masker(db, session_id, module)(disp_name)
+    shown_name = npc_identity.build_masker(db, session_id, module).with_prose(extra_prose)(disp_name)
     bonus, penalty = _normalized_dice_pool(
         rs, char_data, disp_name, skill_name, difficulty, bonus, penalty, modifier_reason,
     )
@@ -943,7 +967,7 @@ async def _exec_dice_check(
             "id": check_id, "skill": skill_name, "difficulty": difficulty,
             "char_ref": char_ref, "char_id": char_id, "actor_name": shown_name,
             "source": source, "reason": reason, "bonus": bonus, "penalty": penalty,
-            "modifier_reason": modifier_reason,
+            "modifier_reason": public_modifier_reason,
         }
         if extra:
             pending.update(extra)
@@ -958,9 +982,9 @@ async def _exec_dice_check(
                 pending["heal_target_id"] = heal_target.id
         session_service.add_pending_check(db, session_id, pending)
         prompt_text = _check_prompt_text(
-            shown_name, skill_name, difficulty, bonus, penalty, modifier_reason,
+            shown_name, skill_name, difficulty, bonus, penalty, public_modifier_reason,
         )
-        meta = {"check_request": True, **pending}
+        meta = _public_check_meta(pending)
         ev = session_service.add_event(
             db, session_id, "system", prompt_text, actor_name="系统", metadata=meta,
         )
@@ -972,7 +996,7 @@ async def _exec_dice_check(
 
     rc, rd, _succeeded, _fumbled = await _auto_roll_check(
         db, session_id, game_session, module, char_data, disp_name, is_npc,
-        skill_name, difficulty, blind, source, bonus, penalty, modifier_reason,
+        skill_name, difficulty, blind, source, bonus, penalty, public_modifier_reason,
         public_name=shown_name, char_id=None if is_npc else char_id,
     )
     return chunks + rc, descs + rd, False, _succeeded

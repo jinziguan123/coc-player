@@ -456,6 +456,13 @@ def _build_kp_tool_executor(
         if t.name not in kp_tools.TOOLS_BY_NAME
     }
 
+    def _current_prose() -> str:
+        """本轮截至当前已流出的旁白与台词（尚未落库，供防剧透守卫识别刚揭示过的内容）。"""
+        parts = [str(result[0] or "")] if result else []
+        if len(result) > 2 and result[2]:
+            parts.extend(str(t) for _who, t in result[2] if t)
+        return "\n".join(p for p in parts if p)
+
     # 每个工具一个 handler(name, kv)；分发表取代旧的长 if/elif 链。ToolSpec（tools.py）仍是
     # 参数 schema 的单一事实源；此处是「工具名 → 执行」的单一事实源（独立放置以避免与
     # tools.py 循环依赖，handler 需闭包访问 db/session/module 等运行期上下文）。
@@ -464,7 +471,7 @@ def _build_kp_tool_executor(
             return kp_tools.ToolOutcome("参数缺失：skill 为必填。请带上技能名重试，或直接继续叙述。")
         chunks, descs, pending, _succeeded = await _exec_dice_check(
             db, session_id, game_session, module, kv, player_char, teammates,
-            scope=dice_scope,
+            scope=dice_scope, extra_prose=_current_prose(),
         )
         if pending:
             return kp_tools.ToolOutcome(
@@ -491,7 +498,7 @@ def _build_kp_tool_executor(
     async def _h_san_check(name, kv):
         chunks, descs, pending = await _exec_san_check(
             db, session_id, game_session, kv, player_char, teammates,
-            scope=dice_scope, pre_gen_seq=pre_gen_seq,
+            scope=dice_scope, pre_gen_seq=pre_gen_seq, extra_prose=_current_prose(),
         )
         if pending:
             return kp_tools.ToolOutcome(
@@ -664,15 +671,19 @@ def _build_kp_tool_executor(
                 "on_failure": check.get("on_failure") or [],
             },
         }
+        # 绝不把事件 title 或 eid 填进玩家可见的 reason：剧情事件标题是作者视角的 KP 资料
+        # （如「伏行之影」），直接印在投骰卡上会当场剧透。只用 KP 显式给的玩家视角 reason
+        # 或事件 check 自带的 reason（均由 _exec_dice_check 防剧透守卫清洗），缺省留空。
         kv2 = {
             "skill": check.get("skill") or "技能",
             "difficulty": check.get("difficulty") or "normal",
-            "reason": str(event.get("title") or eid),
+            "reason": str(kv.get("reason") or check.get("reason") or "").strip(),
             "source": str(event.get("title") or ""),
         }
         chunks, descs, pending, succeeded = await turn_effects._exec_dice_check(
             db, session_id, game_session, module, kv2,
-            player_char, teammates, extra=extra,
+            player_char, teammates, scope=dice_scope, extra=extra,
+            extra_prose=_current_prose(),
         )
         beat_runtime.mark_event_seen(db, game_session, event)
         prefix = (note + chr(10)) if note else ""

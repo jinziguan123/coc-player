@@ -31,7 +31,7 @@ from sqlalchemy.orm import Session
 
 from app.models.character import Character
 from app.models.module import Module
-from app.services import session_service
+from app.services import module_flow, session_service
 
 #: 玩家还认不出这东西时的兜底称呼。看着不像人的（怪物、神话生物）用它。
 #: 模组可以给单个 NPC 写 ``unknown_as`` 覆盖成更贴切的（如「树影里的东西」）。
@@ -332,3 +332,153 @@ def public_name(
 ) -> str:
     """单个名字的对外称呼。要遮多个名字时用 :func:`build_masker`，别重复扫事件。"""
     return build_masker(db, session_id, module)(name)
+
+
+#: 机制界面的缘由文本绝不允许夹带这些内部标识。
+_INTERNAL_CHECK_TOKEN_RE = re.compile(
+    r"(?:\b(?:flag|ev|event|clue|npc|scene|trigger)_[a-z0-9_]+\b|scene:[^:\s]+:(?:san|check):\d+)",
+    re.IGNORECASE,
+)
+#: 书名号内的具名标题（如「绘本《摘瘤爷爷》」→ 「摘瘤爷爷」），常在线索名中被单独引用。
+_BOOK_TITLE_RE = re.compile(r"《([^《》\n]{2,})》")
+#: 结局名常见前缀（「结局A：冲出隧道」→ 「冲出隧道」）。
+_ENDING_PREFIX_RE = re.compile(r"^结局\s*[A-Za-z0-9一二三四五六七八九十]+\s*[:：\-—]\s*")
+
+
+def _player_visible_prose_with_actions(db: Session, session_id: str) -> str:
+    """玩家可见的叙事/台词/自身行动——用于判断线索名与事件标题是否已经进入过玩家视野。"""
+    parts: list[str] = []
+    for ev in session_service.get_session_events(db, session_id):
+        if ev.event_type not in ("narration", "dialogue", "action"):
+            continue
+        if session_service.is_kp_only_event(ev):
+            continue
+        parts.append(ev.content or "")
+    return "\n".join(parts)
+
+
+def _npc_spoiler_terms(masker: NameMasker) -> list[str]:
+    """尚未对玩家揭示的 NPC / 怪物真名、神话身份与专属别名。"""
+    terms: list[str] = []
+    prose = masker._prose
+    for full_name in masker._npcs:
+        base, epithet = split_name(full_name)
+        if epithet and len(epithet) >= _MIN_ALIAS_LEN and epithet not in prose:
+            terms.append(epithet)
+        shown = masker(full_name)
+        if shown not in (full_name, base):
+            if base and len(base) >= _MIN_ALIAS_LEN:
+                terms.append(base)
+            for call in masker._calls.get(full_name, ()):
+                if len(call) >= _MIN_ALIAS_LEN and call not in prose:
+                    terms.append(call)
+    return terms
+
+
+def _undiscovered_clue_terms(module: Module | None, world_state: dict | None) -> list[str]:
+    """尚未发现的模组线索名（含书名号内的具名作品名）。"""
+    if module is None:
+        return []
+    ledger = (world_state or {}).get("clue_ledger") or {}
+    terms: list[str] = []
+    for clue in (module.clues or []):
+        if not isinstance(clue, dict):
+            continue
+        cid = str(clue.get("id") or "").strip()
+        entry = ledger.get(cid)
+        status = entry.get("status") if isinstance(entry, dict) else ""
+        if clue.get("discovered") or status in ("hint", "partial", "known"):
+            continue
+        name = str(clue.get("name") or "").strip()
+        if len(name) >= _MIN_ALIAS_LEN:
+            terms.append(name)
+        for title in _BOOK_TITLE_RE.findall(name):
+            t = title.strip()
+            if len(t) >= _MIN_ALIAS_LEN:
+                terms.append(t)
+    return terms
+
+
+def _author_event_and_ending_terms(module: Module | None) -> list[str]:
+    """模组作者视角的剧情事件标题与结局名——属于 KP 专属目录，未在叙事中出现过前不能印给玩家。"""
+    if module is None:
+        return []
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw: object) -> None:
+        s = str(raw or "").strip()
+        if not s:
+            return
+        candidates = [s]
+        base, _ = split_name(s)
+        if base and base != s:
+            candidates.append(base)
+        stripped = _ENDING_PREFIX_RE.sub("", s).strip()
+        if stripped and stripped != s:
+            candidates.append(stripped)
+        for cand in candidates:
+            if len(cand) >= _MIN_ALIAS_LEN and cand not in seen:
+                seen.add(cand)
+                terms.append(cand)
+
+    for ev in module_flow.normalize_events(
+        getattr(module, "events", None), getattr(module, "scenes", None),
+    ):
+        if isinstance(ev, dict):
+            _add(ev.get("title"))
+    for ev in (getattr(module, "events", None) or []):
+        if isinstance(ev, dict):
+            _add(ev.get("title") or ev.get("name"))
+    for scene in (getattr(module, "scenes", None) or []):
+        if isinstance(scene, dict) and str(scene.get("kind") or "").strip().lower() == "event":
+            _add(scene.get("title") or scene.get("name"))
+    for ending in (getattr(module, "endings", None) or []):
+        if isinstance(ending, dict):
+            _add(ending.get("name"))
+    return terms
+
+
+def sanitize_player_check_text(
+    db: Session,
+    session_id: str,
+    game_session: object | None,
+    module: Module | None,
+    text: str | None,
+    *,
+    extra_prose: str = "",
+) -> str:
+    """守住投骰卡「因：…」与奖惩理由的防剧透边界：命中未揭示 KP 资料一律隐藏（返回空串）。
+
+    投骰卡由机制层直接渲染、不经旁白终检。一旦夹带未登场或未认出的 NPC / 怪物真名、
+    神话身份、未发现线索名、作者视角的剧情事件标题/结局名或内部技术 ID，宁可省略该行缘由，
+    绝不能在投骰卡上剧透。已在玩家可见叙事、台词、本轮已流出的旁白（``extra_prose``）
+    或玩家自身输入中出现过的词视为已摆到明面，照常放行。
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    if _INTERNAL_CHECK_TOKEN_RE.search(cleaned):
+        return ""
+
+    masker = build_masker(db, session_id, module).with_prose(extra_prose)
+    for term in _npc_spoiler_terms(masker):
+        if term in cleaned:
+            return ""
+
+    ws = getattr(game_session, "world_state", None) if game_session is not None else None
+    visible = "\n".join(
+        p for p in (
+            _pre_known_prose(module),
+            _player_visible_prose_with_actions(db, session_id),
+            extra_prose,
+        )
+        if p
+    )
+    for term in _undiscovered_clue_terms(module, ws if isinstance(ws, dict) else None):
+        if term in cleaned and term not in visible:
+            return ""
+    for term in _author_event_and_ending_terms(module):
+        if term in cleaned and term not in visible:
+            return ""
+    return cleaned

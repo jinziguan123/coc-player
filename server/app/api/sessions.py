@@ -85,11 +85,30 @@ def _owns_kp_seat(session, token: str | None) -> bool:
     )
 
 
+def _player_turn_state(ts: dict | None) -> dict | None:
+    if not isinstance(ts, dict):
+        return ts
+    out = dict(ts)
+    pending = out.get("pending_checks")
+    if isinstance(pending, dict):
+        from app.services.turn_effects import _PRIVATE_PENDING_KEYS
+
+        out["pending_checks"] = {
+            cid: (
+                {k: v for k, v in item.items() if k not in _PRIVATE_PENDING_KEYS}
+                if isinstance(item, dict) else item
+            )
+            for cid, item in pending.items()
+        }
+    return out
+
+
 def _session_read(session, *, keeper: bool) -> dict:
-    """``SessionRead`` 的下发形状：非 KP 视角时 world_state 只剩玩家白名单。"""
+    """``SessionRead`` 的下发形状：非 KP 视角时 world_state 只剩玩家白名单，并剥离待投检定里的 KP 私有字段。"""
     data = SessionRead.model_validate(session).model_dump()
     if not keeper:
         data["world_state"] = _player_world_state(data.get("world_state"))
+        data["turn_state"] = _player_turn_state(data.get("turn_state"))
     return data
 
 
