@@ -440,6 +440,36 @@ def begin_turn(game_session: GameSession) -> bool:
     return changed
 
 
+def release_conditional_moves(
+    db: Session, game_session: GameSession, char_id: str | None = None,
+) -> bool:
+    """玩家为条件分支掷出自定义随机骰（如 1d2 决定走哪条路）后，释放本轮的 conditional 移动拦截。
+
+    骰子落地前条件尚未满足，adjudicate_plan 记下了 status=conditional 以免 KP 抢跑；
+    点数落地后条件已经兑现，必须清掉该条拦截，否则 KP 在续写里调用 scene_change 会被
+    tool_guard 以「条件尚未满足」误拒。
+    """
+    ts = dict(game_session.turn_state or {})
+    raw = list(ts.get(MOVES_KEY) or [])
+    if not raw:
+        return False
+    kept = []
+    changed = False
+    for item in raw:
+        rec = MoveRecord.from_record(item)
+        if rec.status == "conditional" and (not char_id or char_id in rec.mover_ids):
+            changed = True
+            continue
+        kept.append(item)
+    if not changed:
+        return False
+    ts[MOVES_KEY] = kept
+    game_session.turn_state = ts
+    db.add(game_session)
+    db.commit()
+    return True
+
+
 # ── 裁定 ─────────────────────────────────────────────────────────────
 
 @dataclass
@@ -563,7 +593,10 @@ def _note(module: Module | None, verdict: Verdict) -> str:
     if s in ("discuss", "conditional", "negated"):
         label = {"discuss": "只是在商量/询问", "conditional": "说的是条件句，条件尚未满足",
                  "negated": "表态不进去"}[s]
-        return f"- {who} {label}，人仍在「{here}」，本轮不移动。"
+        return (
+            f"- {who} {label}（系统按措辞判读），人仍在「{here}」，本轮不移动。"
+            "若你从完整上下文确认玩家已真正行动，调用 scene_change 时在 evidence 里引用其原话。"
+        )
     return ""
 
 
@@ -772,6 +805,12 @@ _TOOL_REFUSE = frozenset({
     "discuss", "conditional", "negated", "approach", "ambiguous", "blocked", "failed",
     "unreachable",
 })
+#: 物理与权限不变量：通道受阻、检定失败、不连通——无论 KP 拿出什么证据都不放行。
+_HARD_REFUSE = frozenset({"blocked", "failed", "unreachable"})
+#: 语气/措辞判读（商量、条件句、表态不进、走近、去向不明）：多半来自词表与快模型的分句判断，
+#: 遇上复合句、口语修饰容易误伤。主 KP 握有完整上下文，带上 evidence（玩家原话 / 已兑现的分支）
+#: 即放行，最终语义由强模型裁决；不带证据仍按裁定拒绝。
+_SOFT_REFUSE = _TOOL_REFUSE - _HARD_REFUSE
 _REFUSE_REASON = {
     "discuss": "玩家只是在商量", "conditional": "条件尚未满足", "negated": "玩家表态不进去",
     "approach": "玩家只是走近查看", "ambiguous": "去向不明确，需先问清是哪个出口",
@@ -781,13 +820,16 @@ _REFUSE_REASON = {
 
 def tool_guard(
     game_session: GameSession, target: str, movers: list[Character] | None,
-    default_leader: Character | None = None,
+    default_leader: Character | None = None, evidence: str = "",
 ) -> tuple[str, list[str] | None]:
     """KP 调 scene_change 时先看本轮裁定：返回 (拒绝理由, 沿用的移动者 id)。
 
-    **按人**比对：这批人里有谁在同一目标上还待检定、或被裁定为不动（商量、受阻、去向不明、
-    检定失败…）→ 拒绝；这批人在同一目标上都已落位 → 沿用他们（幂等）。没有相关裁定 → ("", None)。
+    **按人**比对：这批人里有谁在同一目标上还待检定、或被裁定为不动（受阻、不连通、检定失败）
+    → 拒绝；裁定只是语气判读（商量、条件句、走近、去向不明）时，KP 带了 ``evidence`` 就放行，
+    没带则拒绝并提示补证据；这批人在同一目标上都已落位 → 沿用他们（幂等）。
+    没有相关裁定 → ("", None)。
     """
+    evidence = (evidence or "").strip()
     if movers:
         mover_ids = {c.id for c in movers}
     else:
@@ -805,10 +847,20 @@ def tool_guard(
                 "现在不要切换场景。",
                 None,
             )
-        refused = [cid for cid, st in statuses.items() if st in _TOOL_REFUSE]
+        refused = [
+            cid for cid, st in statuses.items()
+            if st in _HARD_REFUSE or (st in _SOFT_REFUSE and not evidence)
+        ]
         if refused and (same_target or not record.target):
-            reason = record.reason or _REFUSE_REASON.get(statuses[refused[0]], "本轮裁定未移动")
+            status = statuses[refused[0]]
+            reason = record.reason or _REFUSE_REASON.get(status, "本轮裁定未移动")
             names = "、".join(record.names_of(refused))
+            if status in _SOFT_REFUSE:
+                return (
+                    f"本轮移动裁定为不移动（{reason}）：{names} 仍在原处，未切换场景。"
+                    "若你从上下文确认玩家已真正行动（或条件分支已兑现），请在 evidence 里引用玩家原话后重新调用。",
+                    None,
+                )
             return f"本轮移动裁定为不移动（{reason}）：{names} 仍在原处，未切换场景。", None
         if same_target:
             settled += [cid for cid, st in statuses.items() if st == MOVED]

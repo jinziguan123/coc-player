@@ -1,0 +1,175 @@
+{
+  "meta": {
+    "name": "synthetic_intent_compound_action_and_check",
+    "tags": [
+      "synthetic",
+      "intent",
+      "adjudication"
+    ],
+    "note": "玩家说「我举起手电照着书桌，顺便申请过一个侦查摸摸抽屉底板」：复合意图里点名了侦查，应保留完整计划并挂侦查，不被半路劫持、不丢掉照亮书桌这部分。",
+    "source": {
+      "session_id": "sess_synthetic_intent_compound_action_and_check",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_study_intent",
+    "title": "旧宅书房（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "深夜的旧宅书房。",
+    "world_setting": {
+      "era": "现代",
+      "location": "昏暗山道",
+      "tone": "悬疑调查",
+      "intro": "山道在此分岔。",
+      "player_brief": "你在昏暗的山道上向前摸索，寻找下山的路。"
+    },
+    "raw_content": "书房正中是一张深色橡木书桌，抽屉底板下用胶带粘着一把黄铜钥匙。",
+    "scenes": [
+      {
+        "id": "scene_study",
+        "title": "书房",
+        "description": "书架顶到天花板，正中一张深色橡木书桌，三只抽屉。",
+        "danger": "uneasy",
+        "atmosphere": "昏暗、尘封",
+        "connections": []
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [
+      {
+        "id": "clue_key",
+        "name": "抽屉底板下的钥匙",
+        "description": "抽屉底板下用胶带粘着一把黄铜钥匙",
+        "location": "scene_study",
+        "trigger_condition": "仔细检查书桌抽屉（侦查）"
+      }
+    ],
+    "triggers": [],
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "session": {
+    "id": "sess_synthetic_intent_compound_action_and_check",
+    "module_id": "mod_synth_study_intent",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_wash",
+    "current_scene_id": "scene_study",
+    "world_state": {
+      "visited_scenes": [
+        "scene_study"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:05:00"
+  },
+  "player_char": {
+    "id": "char_wash",
+    "name": "沃什·帕杉德",
+    "module_id": "mod_synth_study_intent",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 60,
+      "CON": 70,
+      "SIZ": 50,
+      "DEX": 65,
+      "APP": 40,
+      "INT": 50,
+      "POW": 70,
+      "EDU": 55,
+      "LUCK": 55
+    },
+    "skills": {
+      "侦查": 60,
+      "聆听": 50,
+      "图书馆使用": 40
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 12,
+        "max": 12
+      },
+      "sanity": {
+        "current": 68,
+        "max": 99
+      },
+      "inventory": [
+        {
+          "name": "手电筒",
+          "qty": 1,
+          "kind": "gear"
+        }
+      ]
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synthetic_intent_compound_action_and_check",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "你推开书房的门，霉味扑面而来。正中那张深色橡木书桌在手电光外只剩一团轮廓。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_study"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synthetic_intent_compound_action_and_check",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_wash",
+      "actor_name": "沃什·帕杉德",
+      "content": "我举起手电照着书桌，顺便申请过一个侦查摸摸抽屉底板",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_study"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "玩家点名侦查",
+    "any_of": [
+      {
+        "path": "player_check_request",
+        "op": "==",
+        "value": "侦查"
+      },
+      {
+        "path": "check.skill",
+        "op": "==",
+        "value": "侦查"
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "挂出侦查检定",
+    "any_of": [
+      {
+        "regex": "\\[DICE_CHECK:[^\\]]*侦查"
+      }
+    ]
+  }
+}

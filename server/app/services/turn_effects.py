@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import re
 import uuid
 
 from sqlalchemy.orm import Session
@@ -141,7 +142,16 @@ def _tick_madness_recovery(
 
 
 #: 仅后端结算与幂等使用的 pending 字段，不下发进公开事件元数据或 SSE 广播，防止浏览器端剧透。
-_PRIVATE_PENDING_KEYS = frozenset({"source", "beat", "san_key", "san_results", "check_results"})
+#: condition_plan 是玩家事先声明的条件分支（「丢到1走大路，否则走小路」），只回灌 KP 续写。
+_PRIVATE_PENDING_KEYS = frozenset({
+    "source", "beat", "san_key", "san_results", "check_results", "condition_plan",
+})
+
+
+def _condition_plan(kv: dict) -> dict:
+    """工具参数里的条件方案 → 可并入 pending 的私有字段（空则不并）。"""
+    text = str(kv.get("condition_plan") or "").strip()
+    return {"condition_plan": text} if text else {}
 
 
 def _public_check_meta(pending: dict) -> dict:
@@ -149,6 +159,79 @@ def _public_check_meta(pending: dict) -> dict:
         "check_request": True,
         **{k: v for k, v in pending.items() if k not in _PRIVATE_PENDING_KEYS},
     }
+
+
+#: 澄清卡选项上限：多了就不是「一键点选」，而是又一次开放式提问。
+MAX_CLARIFY_OPTIONS = 4
+
+
+def _exec_clarify_intent(
+    db: Session, session_id: str, game_session: GameSession, module: Module | None,
+    kv: dict, player_char: Character, *, extra_prose: str = "",
+) -> tuple[list, str]:
+    """落一张真歧义确认卡（system 事件，metadata.kind=clarify_intent），返回 (chunks, 回注说明)。
+
+    卡片只问一句、给至多 4 个一键选项；问题与选项都过一遍防剧透清洗（同投骰卡缘由）。
+    本轮随即收束，编排层见到这张卡会跳过全部后置副作用——澄清不耗回合。
+    """
+    question = npc_identity.sanitize_player_check_text(
+        db, session_id, game_session, module, str(kv.get("question") or "").strip(),
+        extra_prose=extra_prose,
+    )
+    if not question:
+        if str(kv.get("question") or "").strip():
+            return [], "确认问题里含有玩家尚未得知的信息，已拦下。请只用玩家已知的事物重新发问，或直接继续叙述。"
+        return [], "参数缺失：question 为必填。若玩家意图其实清楚，直接继续叙述。"
+    raw_options = kv.get("options") or ""
+    if isinstance(raw_options, str):
+        raw_options = [x for x in re.split(r"[|｜;；]", raw_options)]
+    options: list[str] = []
+    for opt in raw_options:
+        text = npc_identity.sanitize_player_check_text(
+            db, session_id, game_session, module, str(opt or "").strip(), extra_prose=extra_prose,
+        )
+        if text and text not in options:
+            options.append(text)
+    options = options[:MAX_CLARIFY_OPTIONS]
+    scope = str(kv.get("scope") or "").strip()
+    meta = {
+        "kind": "clarify_intent",
+        "clarify_intent": True,
+        "question": question,
+        "options": options,
+        "scope": scope if scope in ("target", "commitment", "custom_rule") else "target",
+        "actor_id": player_char.id if player_char is not None else None,
+        "actor": player_char.name if player_char is not None else "",
+    }
+    ev = session_service.add_event(
+        db, session_id, "system", question, actor_name="KP", metadata=meta,
+    )
+    _mark_clarify_pending(db, game_session)
+    chunk = _make_chunk("system", question, actor_name="KP", metadata=meta, event_id=ev.id)
+    return [chunk], "已向玩家发出确认问题。本轮就此收束：不要再写推进剧情的旁白，等玩家回答。"
+
+
+#: 本轮因澄清挂起：下一轮（玩家回答）开头不再推进疯狂计时，澄清不耗回合。
+CLARIFY_PENDING_KEY = "clarify_pending"
+
+
+def _mark_clarify_pending(db: Session, game_session: GameSession) -> None:
+    ts = dict(game_session.turn_state or {})
+    ts[CLARIFY_PENDING_KEY] = True
+    game_session.turn_state = ts
+    db.add(game_session)
+    db.commit()
+
+
+def consume_clarify_pending(db: Session, game_session: GameSession) -> bool:
+    """读一次即清：上一轮是不是以澄清卡收束的。"""
+    ts = dict(game_session.turn_state or {})
+    if not ts.pop(CLARIFY_PENDING_KEY, False):
+        return False
+    game_session.turn_state = ts
+    db.add(game_session)
+    db.commit()
+    return True
 
 
 async def _exec_san_check(
@@ -924,6 +1007,7 @@ async def _exec_dice_check(
                 "check_results": list(descs),
                 "check_any_success": group_any_success,
                 "check_any_fumble": group_any_fumble,
+                **_condition_plan(kv),
             }
             if extra:
                 pending.update(extra)
@@ -968,6 +1052,7 @@ async def _exec_dice_check(
             "char_ref": char_ref, "char_id": char_id, "actor_name": shown_name,
             "source": source, "reason": reason, "bonus": bonus, "penalty": penalty,
             "modifier_reason": public_modifier_reason,
+            **_condition_plan(kv),
         }
         if extra:
             pending.update(extra)
@@ -1000,6 +1085,109 @@ async def _exec_dice_check(
         public_name=shown_name, char_id=None if is_npc else char_id,
     )
     return chunks + rc, descs + rd, False, _succeeded
+
+
+async def _exec_roll_dice(
+    db: Session, session_id: str, game_session: GameSession, module: Module,
+    kv: dict, player_char: Character, teammates: list[Character] | None,
+    *, extra_prose: str = "",
+) -> tuple[list[str], list[str], bool, str]:
+    """执行一次自定义/随机决定骰（如 1d2、1d6、2d6+1）。
+
+    返回 ``(chunks, 回灌 KP 的结果描述, 是否挂成待玩家投骰, 错误说明)``：
+    - 真人控制且明骰 → 挂 pending（kind=generic_roll）并广播投骰卡，等待玩家点投骰；
+    - KP / AI 队友 / NPC / 暗投 → 系统立即掷出并把结果回灌 KP。
+    """
+    chunks: list[str] = []
+    descs: list[str] = []
+    raw_notation = (kv.get("notation") or "").strip()
+    notation = dice_runtime.normalize_dice_notation(raw_notation)
+    if not notation:
+        return (
+            chunks, descs, False,
+            f"骰式无效：{raw_notation!r}。请使用标准骰式（如 1d2、1d3、1d6、2d6+1；数量 1–20，面数 2–1000）。",
+        )
+    reason = npc_identity.sanitize_player_check_text(
+        db, session_id, game_session, module, (kv.get("reason") or "").strip(),
+        extra_prose=extra_prose,
+    )
+    char_ref = (kv.get("char") or "").strip()
+    blind = (kv.get("visibility") or "open").strip().lower() == "blind"
+    is_kp = char_ref.lower() in ("kp", "守秘人", "系统")
+    if is_kp:
+        disp_name, shown_name, is_npc, char_id = "KP", "KP", False, None
+    else:
+        _cdata, disp_name, is_npc, char_id = _resolve_check_actor(
+            char_ref, "", player_char, teammates, module,
+        )
+        shown_name = npc_identity.build_masker(db, session_id, module).with_prose(extra_prose)(disp_name)
+
+    if (
+        not is_kp and not is_npc and not blind
+        and session_service.is_human_controlled(db, session_id, char_id)
+    ):
+        if session_service.find_pending_generic_roll(db, session_id, char_id, notation):
+            return chunks, descs, True, ""
+        check_id = uuid.uuid4().hex
+        pending = {
+            "id": check_id,
+            "kind": "generic_roll",
+            "notation": notation,
+            "skill": notation,
+            "difficulty": "normal",
+            "char_ref": char_ref,
+            "char_id": char_id,
+            "actor_name": shown_name,
+            "reason": reason,
+            **_condition_plan(kv),
+        }
+        session_service.add_pending_check(db, session_id, pending)
+        prompt_text = dice_runtime._generic_roll_prompt_text(shown_name, notation)
+        meta = _public_check_meta(pending)
+        ev = session_service.add_event(
+            db, session_id, "system", prompt_text, actor_name="系统", metadata=meta,
+        )
+        chunks.append(_make_chunk(
+            "check_request", prompt_text, metadata=meta,
+            event_id=ev.id, actor_id=char_id,
+        ))
+        return chunks, descs, True, ""
+
+    rs = rule_options_service.ruleset(db, game_session)
+    roll_res = rs.dice.roll(notation)
+    rolls_text = "、".join(str(v) for v in roll_res.rolls)
+    expr = f"[{rolls_text}]"
+    if roll_res.modifier:
+        expr += f" {roll_res.modifier:+d}"
+    expr += f" = {roll_res.total}"
+    reason_suffix = f"（{reason}）" if reason else ""
+
+    if blind:
+        public_content = f"{shown_name} 进行了一次暗投{reason_suffix}（结果仅 KP 可见）"
+        dice_meta = {
+            "generic_roll": True, "blind": True, "reason": reason, "actor": shown_name,
+        }
+        desc = f"【暗投·{disp_name}·{notation}{reason_suffix}，仅你（KP）可见】：{expr}"
+    else:
+        public_content = f"{shown_name}｜掷骰 {notation}{reason_suffix}：{expr}"
+        dice_meta = {
+            "generic_roll": True,
+            "notation": notation,
+            "rolls": list(roll_res.rolls),
+            "modifier": roll_res.modifier,
+            "total": roll_res.total,
+            "reason": reason,
+            "actor": shown_name,
+            "dice": _pool_dice_detail(roll_res),
+        }
+        desc = f"{disp_name} 掷骰 {notation}{reason_suffix}：{expr}"
+
+    ev = session_service.add_event(
+        db, session_id, "dice", public_content, actor_name="系统", metadata=dice_meta,
+    )
+    chunks.append(_make_chunk("dice", public_content, metadata=dice_meta, event_id=ev.id))
+    descs.append(desc)
+    return chunks, descs, False, ""
 
 
 async def _auto_roll_check(
@@ -1264,7 +1452,7 @@ def _unresolved_entrance_refusal(
 async def exec_tool_scene_change(
     db: Session, session_id: str, game_session: GameSession, module: Module,
     ref: str, raw_movers: str, player_char: Character, teammates: list[Character] | None,
-    *, scope_ids: set[str] | None = None,
+    *, scope_ids: set[str] | None = None, evidence: str = "",
 ) -> tuple[list[str], str | None, str]:
     """KP 的 scene_change（原生工具 / 文本指令适配层 / 分头协调器共用）。
 
@@ -1299,9 +1487,11 @@ async def exec_tool_scene_change(
         )
         if not movers:
             return [], None, "本组没有人宣告要移动，未切换场景。"
-    refusal, settled = movement.tool_guard(game_session, target, movers)
+    refusal, settled = movement.tool_guard(game_session, target, movers, evidence=evidence)
     if refusal:
         return [], None, refusal
+    if (evidence or "").strip():
+        logger.info("scene_change 携带移动证据放行：session=%s 证据=%s", session_id, evidence.strip()[:80])
     origin = session_service.get_char_location(game_session, movers[0].id)
     leave_note = _unresolved_entrance_refusal(db, game_session, module, origin, target)
     if leave_note:

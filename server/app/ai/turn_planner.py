@@ -20,7 +20,15 @@ from pydantic import (
 from app import agent_settings
 from app.ai import director_signals
 from app.models import Character, GameSession, Module
-from app.services import agent_runtime, plot_progress, scene_kind, session_service, world_memory
+from app.services import (
+    agent_runtime,
+    dice_runtime,
+    event_store,
+    plot_progress,
+    scene_kind,
+    session_service,
+    world_memory,
+)
 from app.services.entity_state import active_flags as _active_flags, resolve_state as _resolve_state
 
 logger = logging.getLogger(__name__)
@@ -179,8 +187,24 @@ def _validate_dropping_bad_fields(data: dict) -> TurnPlan:
     return TurnPlan.model_validate(attempt)
 
 
+CheckAuthority = Literal["mandated", "advisory"]
+
+
 class CheckPlan(BaseModel):
+    """本轮检定提案。
+
+    ``authority`` 决定这份提案对主 KP 的约束力：
+    - ``mandated``：硬约束——模组明文机制、隐藏线索门控、玩家点名申请的技能、自定义随机骰、
+      通行门槛。主 KP 漏发时降温并确定性补挂；
+    - ``advisory``：快模型对常规行动的软建议——主 KP 握有完整上下文，可改技能、改骰或免检直叙。
+
+    默认 ``mandated`` 是**兼容护栏**：直接构造 TurnPlan 的调用方（测试、内部合成计划）保持旧的
+    硬约束语义；真实 LLM 解析路径一律经 ``normalize_check_authority`` 按确定性规则重新归类，
+    模型自己写的 authority 不作数。
+    """
+
     skill: str = ""
+    notation: str = ""  # 自定义/随机决定骰（如 1d2、1d6、2d6+1）；非空时走 roll_dice 而非技能检定
     difficulty: str = "normal"
     visibility: str = "open"
     chars: str = ""  # 群检范围："在场"/"全体" 或角色名单；空=主角
@@ -189,6 +213,16 @@ class CheckPlan(BaseModel):
     penalty: int = 0  # 惩罚骰数量：情境明显不利时 1，系统多掷十位取劣
     # 奖惩骰凭什么加：与 difficulty 叠用时没有它，系统按「同一事实重复计入」丢掉惩罚骰
     modifier_reason: str = ""
+    authority: CheckAuthority = "mandated"
+    # 随检定/随机骰挂起、待点数落地后兑现的玩家条件方案（「丢到1走大路，否则走小路」）。
+    # 仅内部续写使用，绝不进投骰卡与公开事件。
+    condition_plan: str = ""
+
+    @field_validator("authority", mode="before")
+    @classmethod
+    def _coerce_authority(cls, v):
+        s = str(v or "").strip().lower()
+        return s if s in ("mandated", "advisory") else "mandated"
 
 
 class CluePolicy(BaseModel):
@@ -421,6 +455,41 @@ class DirectionPolicy(BaseModel):
         return str(v)
 
 
+IntentMode = Literal[
+    "action",            # 常规角色行动（观察、操作、移动、使用物品）
+    "dialogue",          # 纯交谈/询问/表态
+    "table_roll",        # 桌面机制申请：自定义随机骰或明确点名的技能/属性检定
+    "conditional_plan",  # 带前置条件的行动计划（「丢到1走大路，否则走小路」）
+    "question",          # 玩家确认当前局势/环境细节（无新动作）
+    "mixed",             # 复合回合（边说话边行动）
+]
+_INTENT_MODES = frozenset(get_args(IntentMode))
+
+
+class IntentFrame(BaseModel):
+    """结构化意图帧：先把玩家整句话拆清楚，再做检定/移动等裁定。"""
+
+    mode: IntentMode = "mixed"
+    goal: str = ""                # 剥离口语修饰（「看直觉」「顺便」）后的一句话真实目标
+    target_refs: StrList = Field(default_factory=list)  # 指向的具体物件/人物/出口
+    condition_plan: str = ""      # 若含条件分支，精确摘录「条件 -> 对应行动」；否则 ""
+    is_ambiguous: bool = False    # 是否存在会导致不可逆误判的真歧义
+    ambiguity_reason: str = ""    # 真歧义具体指什么（空则不歧义）
+
+    @field_validator("mode", mode="before")
+    @classmethod
+    def _coerce_mode(cls, v):
+        s = str(v or "").strip().lower()
+        return s if s in _INTENT_MODES else "mixed"
+
+    @field_validator("is_ambiguous", mode="before")
+    @classmethod
+    def _coerce_bool(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower() in ("true", "1", "yes", "是")
+        return bool(v)
+
+
 _TURN_KINDS = frozenset(
     ("investigate", "social", "move", "combat", "knowledge", "roleplay", "mixed")
 )
@@ -428,6 +497,8 @@ _TURN_KINDS = frozenset(
 
 class TurnPlan(BaseModel):
     turn_kind: TurnKind = "mixed"
+    # 结构化意图帧（先于其余裁定填写）；player_intent 是旧的扁平兼容字段，两者在校验后互相回填。
+    intent: IntentFrame = Field(default_factory=IntentFrame)
     player_intent: str = ""
     requires_check: bool = False
     # 自动结局（虚构态势已让结果确定，无需掷骰）：none=照常裁定；success=直接成功（如现实话术
@@ -503,15 +574,102 @@ class TurnPlan(BaseModel):
     @model_validator(mode="after")
     def _combat_owns_resolution(self):
         """结算优先级与互斥：结构化战斗自行结算攻防（开战轮不挂普通检定、不走自动结局）；
-        自动结局（success/failure）与掷骰互斥——一旦裁定免检直接判定，就不再 requires_check。"""
+        自动结局（success/failure）与掷骰互斥——一旦裁定免检直接判定，就不再 requires_check；
+        自定义骰式（1d2/1d6 等）统一归一到 check.notation，绝不误路由成技能检定。"""
         if self.auto_outcome not in ("none", "success", "failure"):
             self.auto_outcome = "none"
+        # 意图帧与旧扁平字段双向回填：旧调用方只读 player_intent，新调用方读 intent.goal。
+        if not self.intent.goal and self.player_intent:
+            self.intent.goal = self.player_intent
+        elif self.intent.goal and not self.player_intent:
+            self.player_intent = self.intent.goal
+        # 条件方案：意图帧里的条件分支随检定挂起，供投骰落地后回灌续写。
+        if not self.check.condition_plan and self.intent.condition_plan:
+            self.check.condition_plan = self.intent.condition_plan
+        norm_notation = dice_runtime.normalize_dice_notation(self.check.notation)
+        if not norm_notation and self.check.skill:
+            skill_as_notation = dice_runtime.normalize_dice_notation(self.check.skill)
+            if skill_as_notation:
+                norm_notation = skill_as_notation
+                self.check.skill = ""
+        if self.player_check_request:
+            req_as_notation = dice_runtime.normalize_dice_notation(self.player_check_request)
+            if req_as_notation:
+                norm_notation = norm_notation or req_as_notation
+                self.check.skill = ""
+                self.player_check_request = ""
+        self.check.notation = norm_notation or ""
         if self.combat.should_start:
             self.requires_check = False
             self.auto_outcome = "none"
-        if self.auto_outcome in ("success", "failure"):
+            self.check.notation = ""
+        elif self.auto_outcome in ("success", "failure"):
             self.requires_check = False
+            self.check.notation = ""
+        elif self.check.notation:
+            self.requires_check = True
+            self.check.skill = ""
+            self.player_check_request = ""
         return self
+
+
+def _skill_key(name: str) -> str:
+    return re.sub(r"\s+", "", str(name or "")).lower()
+
+
+def _scene_mechanism_skills(module: Module | None, session: GameSession | None) -> set[str]:
+    """当前场景模组明文 dice_check 机制点的技能名集合（已按 flags 解析成当前样貌）。"""
+    if module is None or session is None:
+        return set()
+    flags = _active_flags(session)
+    for scene in module.scenes or []:
+        if scene.get("id") != session.current_scene_id:
+            continue
+        resolved = _resolve_state(scene, flags)
+        return {
+            _skill_key(ev.get("skill"))
+            for ev in (resolved.get("events") or [])
+            if isinstance(ev, dict) and ev.get("kind") == "dice_check"
+            and str(ev.get("skill") or "").strip()
+        }
+    return set()
+
+
+def normalize_check_authority(
+    plan: TurnPlan | None, module: Module | None = None, session: GameSession | None = None,
+) -> TurnPlan | None:
+    """真实 LLM 解析路径的确定性后处理：归一玩家点名申请，并给检定提案定约束力。
+
+    1. 玩家在聊天框点名申请技能（``player_check_request``）→ 归一进 ``plan.check``
+       （``requires_check=True``），而不是像以前那样劫持整轮、丢掉计划与复合行动；
+    2. 只有下列几类检定是 ``mandated``（硬约束 + 漏发补挂），模型自己写的 authority 一律不作数：
+       自定义随机骰（notation）；命中当前场景明文 dice_check 机制点；隐藏线索门控
+       （action_matches_clue 且有候选线索）；玩家点名申请的技能；结构化移动的通行门槛（check_skill）。
+    3. 其余由快模型自由发挥判出的检定降为 ``advisory``——主 KP 握有完整上下文，可覆写。
+    """
+    if plan is None:
+        return None
+    requested = (plan.player_check_request or "").strip()
+    if (
+        requested and not plan.check.notation.strip()
+        and not plan.combat.should_start
+    ):
+        plan.requires_check = True
+        plan.auto_outcome = "none"
+        plan.check.skill = requested
+    if not plan.requires_check:
+        return plan
+    check = plan.check
+    skill = _skill_key(check.skill)
+    mandated = bool(
+        check.notation.strip()
+        or requested
+        or (skill and skill in _scene_mechanism_skills(module, session))
+        or (plan.clue_policy.action_matches_clue and plan.clue_policy.candidate_clue_ids)
+        or (skill and any(_skill_key(m.check_skill) == skill for m in plan.scene_policy.moves))
+    )
+    check.authority = "mandated" if mandated else "advisory"
+    return plan
 
 
 def _visible_scene_ids(session: GameSession) -> set[str]:
@@ -608,6 +766,33 @@ def _compact_events(events: list[Any]) -> list[dict[str, Any]]:
     return compacted
 
 
+def _event_brief(event: Any) -> dict[str, Any]:
+    return {
+        "type": getattr(event, "event_type", None) or getattr(event, "type", None),
+        "speaker": getattr(event, "actor_name", None) or getattr(event, "speaker", None),
+        "content": getattr(event, "content", "") or "",
+    }
+
+
+def _current_turn_inputs(events: list[Any]) -> list[dict[str, Any]]:
+    """本轮（上一段 KP 旁白之后）玩家方的 action / dialogue 原文——与上轮事件明确隔离，
+    规划器据此判本轮意图，不会把上一轮的话当成这一轮的宣言。"""
+    return [
+        _event_brief(e) for e in event_store.current_turn_events(events)
+        if (getattr(e, "event_type", None) or getattr(e, "type", None)) in ("action", "dialogue")
+        and (getattr(e, "content", "") or "").strip()
+    ]
+
+
+def _last_kp_narration(events: list[Any]) -> str:
+    """最近一段 KP 旁白全文（不受 recent_events 8 条窗口截断）——KP 刚抛出的岔路、选项或提问
+    是判读本轮意图的直接上下文。"""
+    for e in reversed(events):
+        if (getattr(e, "event_type", None) or getattr(e, "type", None)) == "narration":
+            return getattr(e, "content", "") or ""
+    return ""
+
+
 def build_turn_plan_messages(
     session: GameSession,
     module: Module,
@@ -617,14 +802,21 @@ def build_turn_plan_messages(
     rules_lookup_enabled: bool = False,
     rule_excerpts: list[dict] | None = None,
     rule_options_block: str = "",
+    pre_turn_only: bool | None = None,
 ) -> list[dict]:
     """构建 KP 回合规划器消息。
+
+    ``pre_turn_only``（缺省读设置 ``split_bookkeeper``）：叙事前只做意图与门控裁定——
+    物品增减、剧情标志、结局、大失败反噬、非常规伤害与导演节奏的说明与输入一并移出，
+    交给叙事后的 ``run_post_turn_bookkeeper`` 按已发生的事实结算。
 
     规划器需要看到线索触发条件，但仍遵守运行时可见场景边界，避免提前读取
     玩家尚未到达区域的线索；场景/NPC 先按已激活 flags 解析成「当前样貌」——
     与 ``build_kp_context`` 用同一套 ``_active_flags``/``_resolve_state``，
     避免 planner 看到的画像和 KP 实际收到的不一致（如 NPC 位置/秘密因剧情变化）。
     """
+    if pre_turn_only is None:
+        pre_turn_only = split_bookkeeping_enabled()
     flags = _active_flags(session)
     resolved_scenes = [_resolve_state(scene, flags) for scene in (module.scenes or [])]
     # 模组 NPC + 已转正的临场 NPC 一并作为正典，进 visible_npcs / canonical_npcs
@@ -704,6 +896,10 @@ def build_turn_plan_messages(
         ] if not (session.world_state or {}).get("ending_reached") else [],
         "player": _compact_player(player_char),
         "teammates": [_compact_player(teammate) for teammate in teammates],
+        # 本轮输入与上一段 KP 旁白单独成段：recent_events 只保留最近 8 条且混着上轮的话，
+        # 判本轮意图以 current_turn 为准、以 last_kp_narration 为 KP 刚抛出的局面。
+        "current_turn": _current_turn_inputs(events),
+        "last_kp_narration": _last_kp_narration(events),
         "recent_events": _compact_events(events),
         "visible_npcs": [
             {
@@ -753,20 +949,29 @@ def build_turn_plan_messages(
         ],
     }
 
+    if pre_turn_only:
+        # 剧情钩子与结局只服务事后记账（set_flags / ending），事前不必喂、也不该让它抢跑。
+        payload.pop("plot_hooks", None)
+        payload.pop("endings", None)
+
     # 导演信号：确定性算出的节奏经营提示（冷场/卡关/单调/未解悬念），作为规划器输入。
     # 规划器据此产出 direction（怎么讲、给谁戏份、如何解卡），不影响世界状态。
-    all_names = [player_char.name] + [t.name for t in teammates]
-    signals = director_signals.compute_signals(
-        events, module, session.world_state or {}, all_names,
-    )
+    # 拆分记账时 direction 由上一轮事后记账器产出（world_state.next_direction），这里不再计算，
+    # 顺便把 director_signals 挪出首字关键路径。
     director_block = ""
-    if signals.has_actionable() or signals.unresolved_threads:
+    signals = None
+    if not pre_turn_only:
+        all_names = [player_char.name] + [t.name for t in teammates]
+        signals = director_signals.compute_signals(
+            events, module, session.world_state or {}, all_names,
+        )
+    if signals is not None and (signals.has_actionable() or signals.unresolved_threads):
         director_block = (
             "\n\n导演信号（用于产出 direction 字段；这些只影响叙事节奏与戏份分配，"
             "绝不能凭此替玩家行动或直接判定检定成功）：\n" + signals.to_prompt()
         )
 
-    return [
+    messages = [
         {
             "role": "system",
             "content": (
@@ -778,6 +983,8 @@ def build_turn_plan_messages(
                 "spotlight 是角色名的**数组**（如 [\"伊芙琳\"]，无则 []）；"
                 "nudge、foreshadow 是字符串（无则 \"\"）。"
                 "只输出一个 JSON object，不要输出 Markdown。"
+                "JSON 的**第一个键必须是 intent**：先把玩家本轮整句话拆成结构化意图，"
+                "再据此做其余裁定。"
             ),
         },
         {
@@ -793,11 +1000,13 @@ def build_turn_plan_messages(
                 "clue_ledger 是玩家已掌握线索的台账：status=known（或 discovered=true）"
                 "的线索已完全揭示，不得再进入 candidate_clue_ids；"
                 "status=partial 的仅在玩家行动继续深入时可作为升级揭示的 candidate。"
+                "<<BK>>"
                 "endings 是模组写明的结局分支：**只有**玩家本轮的行动或本轮已发生的事实"
                 "确凿地满足了其中某条的 when 条件时，才填 ending.reached_id 为那条的 id "
                 "并在 ending.reason 里一句话说清凭什么算达成；不确定、只是接近、或玩家只是"
                 "在讨论/犹豫，一律留空。id 必须来自 endings 列表，不得自创。endings 为空 → "
                 "永远留空。判定抵达结局不影响本轮其他裁定（该掷的骰照掷、该开的战照开）。"
+                "<</BK>>"
                 "check.skill 除技能名外也可以是九维属性中文名"
                 "（力量/体质/体型/敏捷/外貌/智力/意志/教育/幸运；灵感=智力、知识=教育）——"
                 "玩家行动没有贴切技能时选最相关的属性。"
@@ -816,6 +1025,36 @@ def build_turn_plan_messages(
                 "临时疯狂发作波及的技能系统已自动加惩罚骰，**不要**再为疯狂给 penalty；"
                 "③ 濒死或 SAN 濒临见底时，direction.nudge 应给一条**明确的脱身出路**"
                 "（哪扇门能退、谁能拉他一把、什么东西能顶一下），而不是继续加压。\n"
+                "【第一步：填 intent（意图帧）——其余一切裁定都以它为准】\n"
+                "只读 current_turn（本轮玩家方原文），以 last_kp_narration（KP 上一段刚抛出的局面、"
+                "岔路、提问）为语境；recent_events 只作背景，不要把上一轮的话当成本轮宣言。\n"
+                "· intent.mode：action=常规行动（观察/操作/移动/用物品）；dialogue=纯交谈/表态；"
+                "table_roll=桌面机制申请（自定义随机骰，或明确点名的技能/属性检定）；"
+                "conditional_plan=带前置条件的行动计划；question=只是确认局势/环境细节、无新动作；"
+                "mixed=复合回合。\n"
+                "· intent.goal：先剥掉口语修饰（「看直觉了」「顺便」「碰碰运气」「我觉得」），"
+                "用一句话写出玩家真正想达成的事；intent.target_refs：指向的具体物件/人物/出口原词。\n"
+                "· intent.condition_plan：玩家写了条件分支时，精确摘录「条件 -> 对应行动」"
+                "（如「掷出1 -> 走大路；掷出2 -> 走小路」「门后没动静 -> 直接推门进去」）；没有就 \"\"。\n"
+                "· intent.is_ambiguous / ambiguity_reason：只有当行动对象或是否立刻执行存在**真歧义**、"
+                "且误判会明显背离玩家本意或造成不可逆后果时才为 true（如现场两扇都没探索过的门、"
+                "玩家只说「我推门进去」）；95% 以上的回合意图清楚，保持 false。\n"
+                "检定提案的约束力（check.authority）由系统按确定性规则判定，你不用填。\n"
+                "【准确辨别玩家意图——先读懂玩家整句话到底想干什么，绝不按单个关键词反射】\n"
+                "· **自定义随机决定骰 vs CoC 技能/属性检定**：当玩家明确申请掷一颗纯随机骰"
+                "（如 `1d2`、`1d3`、`1d6`、`NdM`、抛硬币、抽签来决定选哪条路/做什么，"
+                "常附带条件分支如「丢到1就往大路走，否则往小路走」）：这**不是**技能或属性检定，"
+                "**绝不能**把 `1d2` 偷换成 `check.skill=\"幸运\"` 或填进 `player_check_request`！"
+                "正确裁定：`requires_check=true`，`check.notation=\"1d2\"`（规范骰式），"
+                "`check.skill=\"\"`，`check.reason` 简明写出点数对应方案（如「1 往大路走，2 往小路走」），"
+                "`player_check_request=\"\"`；骰子落地前条件尚未满足，`scene_policy.moves` 记为 "
+                "`stance=\"conditional\"`（不提前切场景），`narration_brief` 写明"
+                "「直接挂出掷骰卡，不要复读上一轮已经描写过的环境」。\n"
+                "· **口语/语气词 ≠ 申请检定**：像「这个时候就看直觉了」「碰碰运气」「听天由命」"
+                "「我仔细听听他怎么说」「我觉得他有点怪」只是角色口吻或随口表态，必须按整句话的"
+                "真实目标判断，绝不因为出现「直觉/运气/看看/听听」就硬塞 `幸运`/`灵感`/`侦查`/`聆听`。\n"
+                "· **条件行动先定条件再执行**：玩家说「丢到1就…否则…」「如果没发现我就…」时，"
+                "前置掷骰/检定未落地前不抢跑执行后续分支。\n"
                 "【检定裁定准则——决定是否检定 / 选什么技能 / 难度与奖惩骰的核心，按顺序问自己】\n"
                 "(0) 这件事是不是**普通人凭正常感官、基本常识或手头工具就能直接做到**的日常行动？\n"
                 "  先做**失败合理性检验**——反问「如果这次检定失败了，合理的后果是什么？」"
@@ -864,12 +1103,14 @@ def build_turn_plan_messages(
                 "威胁、戒备、瞄准、谈判，或敌对 NPC 的条件并未被满足时，保持 false。开战时 enemies 必须列出本轮实际参战敌方的名字，"
                 "优先使用 visible_npcs 中的原名，trigger 用一句话说明开战原因。结构化战斗会自行结算攻击，"
                 "因此规划开战时不要再把本次攻击裁定为普通 dice_check。\n"
+                "<<BK>>"
                 "combat_damage.trigger 在**战斗中玩家用引擎没建模的非常规/范围攻击命中敌人**时为 true："
                 "燃烧弹/汽油弹泼火、群体波及、环境伤害（爆炸/塌方砸中）等（普通单体武器攻击走战斗面板、"
                 "不在此列）。命中已由先前的投掷/攻击检定判定，这里只列后果：targets 填被波及的敌人名"
                 "（用战斗态里的名字）；已知投掷武器填 weapon（如「莫洛托夫鸡尾酒」，系统查表拿 2D6 烧）、"
                 "否则填 formula 骰式；burning=是否点燃。后端会让玩家亲手掷这份伤害、应用到所有波及敌人，"
                 "不靠 KP 叙述扣血。\n"
+                "<</BK>>"
                 "current_scene.events 若非空，列出的是**模组明文规定的机制点**（进入场景所见/"
                 "特定行动触发的理智检定、技能检定、伤害）：情景命中时**必须**按其规定裁定，数值照抄——"
                 "san_check 的 san_loss 规格直接作为 sanity 的 success_loss/failure_loss，damage 的骰式"
@@ -882,12 +1123,15 @@ def build_turn_plan_messages(
                 "寻常尸体已见过）不触发。true 时给 source（恐怖源标识，如「墓室腐尸」，同一源只检一次）、"
                 "success_loss/failure_loss（按冲击：尸体 0/1d3，血腥或怪物 1/1d6，强大神话生物 1d6/1d20），"
                 "witnesses 缺省=在场全体。后端会据此确定性发理智检定，不靠 KP 记得。\n"
+                "<<BK>>"
                 "mishap.trigger 仅在**本轮玩家掷出大失败、且其所做动作本身有身体危险**时为 true："
                 "踢/扑正在燃烧或爆裂之物、攀高/走不稳结构、持械或搏斗、玩火电毒、强行破障等——大失败令"
                 "危险反噬自身。true 时给 hp_delta（负整数，轻度反噬 -1~-3 如灼烧/擦碰/割伤，重度 -4~-6 如"
                 "跌落/大面积灼伤）、target（受伤者，缺省=本轮掷骰玩家）、reason（一句话缘由）。后端据此确定性"
                 "扣 HP，不靠 KP 记得。**非身体危险的大失败不触发**（图书馆/话术/侦查等失败只是没结果或误导，"
                 "不掉血）；非大失败一律 false。\n"
+                "<</BK>>"
+                "<<BK>>"
                 "items_gained/items_lost：本轮玩家**确实**获得或失去/用掉/损毁的物品——后端据此"
                 "确定性增减库存，不靠 KP 记账。每项给 name、qty（缺省 1）、who（获得/失去者角色名，"
                 "缺省=本轮行动玩家）；获得时 kind 可选 consumable/gear/key/document。只记**已然发生**"
@@ -895,6 +1139,7 @@ def build_turn_plan_messages(
                 "**本轮 requires_check=true 时，被这次检定门控的收获一律不填 items_gained**"
                 "（扒窃要过敏捷、撬箱要过锁匠——检定还没掷，东西凭什么已经到手）；"
                 "后端会等检定通过后再入库，失败则不给。\n"
+                "<</BK>>"
                 "false_claim：玩家把「自己身上有某物」或「此前发生过某事」当既定事实写进宣言，"
                 "但 player.inventory（权威随身清单，此外一律没有）与已发生的事件流里**并无此物此事**"
                 "时，填一句说明（如「玩家声称掏出灯塔备用钥匙，但其随身物品里没有钥匙，剧情中也"
@@ -924,18 +1169,23 @@ def build_turn_plan_messages(
                 "多名真人同轮去不同地方就分成多项。\n"
                 "scene_policy.scene_change：兼容字段——moves 里有一项 stance=act、target 明确且无阻挡时，"
                 "把同一个 target 也填在这里；商量/条件句/走近/去向不明一律不填，留空表示本轮仍在原场景。"
+                "<<BK>>"
                 "scene_policy.set_flags / clear_flags / flag_reason：plot_hooks 是模组写明的、"
                 "**尚未触发**的剧情钩子（when=触发条件）。本轮事件（含玩家行动与 recent_events 里"
                 "已发生的事）**确实满足**了某个钩子的 when 时，把它的 set_flags（及 clear_flags）"
                 "原样填进来，flag_reason 用一句话写明满足条件的依据（哪件事、谁做的）。"
                 "只能取 plot_hooks 里出现过的标志名，不得自造；条件只是可能/即将满足、玩家仅在"
                 "讨论或打算时一律不填——宁可晚一轮，不可抢跑。后端会据此确定性记录剧情进度。\n"
+                "<</BK>>"
                 "scene_neighbors 非空时目标还须与当前场景**连通**（相邻可直达；更远的连通地点须玩家"
                 "实际走过去、叙事途经）——与之不连通的场景绝不填，系统也会拒绝这样的切换。\n"
-                "player_check_request：玩家本轮是否在**明确申请**做某个技能/属性检定"
-                "（如「我要投侦查」「让我用心理学看看他说的是真是假」）？是 → 填技能名"
-                "（没点名技能就按其意图选最贴切的）；只是普通说话/行动/移动，或战斗攻击宣言"
-                "（那走 combat.should_start），一律留空 \"\"。\n"
+                "player_check_request：玩家本轮是否在**明确申请**做某个**点名的 CoC 技能/属性检定**"
+                "（如「我要投侦查」「让我用心理学看看他说的是真是假」「申请过一个灵感」）？"
+                "是 → 填该技能/属性名（系统会把它并入本轮检定，整轮其余行动仍照常裁定）；"
+                "若玩家没有点名具体 CoC 技能/属性（只说了普通行动、口语「看直觉」"
+                "「碰运气」，或申请 `1d2`/`1d6` 等自定义随机决定骰），以及战斗攻击宣言"
+                "（那走 combat.should_start），一律留空 \"\"——自定义随机骰走 check.notation，"
+                "普通行动是否需要检定走 requires_check。\n"
                 "rule_query：当本轮裁定涉及你**没有十足把握的具体规则**时（特殊检定的精确用法、"
                 "武器/法术数值、战斗细则、状态效果、疯狂症状表等），填一句要查的规则关键词"
                 "（如「霰弹枪 抵近 伤害」「潜行 对抗 侦查」）——系统会据此检索规则书原文供裁定与叙事；"
@@ -950,6 +1200,32 @@ def build_turn_plan_messages(
             ),
         },
     ]
+    user = messages[1]["content"]
+    if pre_turn_only:
+        messages[0]["content"] = _PRE_TURN_SYSTEM
+        user = _BOOKKEEPING_SPAN_RE.sub("", user)
+    messages[1]["content"] = user.replace("<<BK>>", "").replace("<</BK>>", "")
+    return messages
+
+
+_BOOKKEEPING_SPAN_RE = re.compile(r"<<BK>>.*?<</BK>>", re.S)
+
+#: 拆分记账模式下事前规划器的系统提示：只做意图、检定与风控，记账字段一律留空。
+_PRE_TURN_SYSTEM = (
+    "你是 TRPG 的 KP 回合规划器（叙事前·意图与门控）。你的任务不是写叙事，而是先读懂玩家本轮"
+    "真正想做什么，再裁定：是否需要检定、可揭示线索的门控、NPC 反应、场景移动、安全边界、"
+    "是否必须切入结构化战斗、玩家是否虚构了不存在的物品或事实。"
+    "物品增减（items_gained/items_lost）、剧情标志（scene_policy.set_flags/clear_flags）、"
+    "结局（ending）、大失败反噬（mishap）、非常规伤害（combat_damage）与导演节奏（direction）"
+    "由叙事完成后的记账器按实际发生的事实结算——这些字段一律不要填。"
+    "只输出一个 JSON object，不要输出 Markdown。"
+    "JSON 的**第一个键必须是 intent**：先把玩家本轮整句话拆成结构化意图，再据此做其余裁定。"
+)
+
+
+def split_bookkeeping_enabled() -> bool:
+    """是否启用「事前意图规划 + 事后结构化记账」拆分（设置项 split_bookkeeper，默认关）。"""
+    return bool(getattr(agent_settings.current(), "split_bookkeeper", False))
 
 
 def _rule_block(rule_excerpts: list[dict] | None) -> str:
@@ -1156,6 +1432,222 @@ async def run_turn_planner(llm: Any, messages: list[dict]) -> TurnPlan | None:
         return None
 
 
+#: KP 明确裁定「这次不用掷」的措辞。玩家点名申请的检定若被 KP 这样明说免检，兜底补挂让路
+#: （尊重 KP 的裁定权）；其余情形一律补挂。工具循环与旧指令管线共用这一份。
+NO_CHECK_PHRASES = (
+    "无需检定", "不需要检定", "无须检定", "不必检定", "不用检定", "无需再检定",
+    "无需掷骰", "不用掷骰", "不必掷骰", "无需骰", "不用投骰", "无需投骰",
+)
+
+
+# ── 叙事后结构化记账（split_bookkeeper）───────────────────────────────────────
+
+#: 事前规划器在拆分模式下不负责的字段：叙事完成后由记账器按已发生的事实结算。
+BOOKKEEPING_FIELDS = ("items_gained", "items_lost", "ending", "mishap", "combat_damage", "direction")
+
+
+def strip_bookkeeping(plan: TurnPlan | None, world_state: dict | None = None) -> TurnPlan | None:
+    """拆分模式：清掉事前计划里的记账字段（模型即便填了也不作数），并接上上一轮记账器
+    留下的导演节奏建议（world_state.next_direction）。"""
+    if plan is None:
+        return None
+    plan.items_gained = []
+    plan.items_lost = []
+    plan.ending = EndingVerdict()
+    plan.mishap = MishapPolicy()
+    plan.combat_damage = CombatDamage()
+    plan.scene_policy.set_flags = []
+    plan.scene_policy.clear_flags = []
+    plan.scene_policy.flag_reason = ""
+    stored = (world_state or {}).get("next_direction")
+    plan.direction = DirectionPolicy.model_validate(stored) if isinstance(stored, dict) else DirectionPolicy()
+    return plan
+
+
+class BookkeepingPlan(BaseModel):
+    """叙事后记账器的产出：只登记本轮**已经发生**的事实。"""
+
+    revealed_clue_ids: StrList = Field(default_factory=list)  # 本轮叙事里确实摆到玩家面前的线索
+    clue_reveal_level: str = "none"   # hint=只露端倪（partial）/ direct=完整揭示（known）
+    clue_notes: str = ""
+    items_gained: ItemDeltaList = Field(default_factory=list)
+    items_lost: ItemDeltaList = Field(default_factory=list)
+    set_flags: StrList = Field(default_factory=list)
+    clear_flags: StrList = Field(default_factory=list)
+    flag_reason: str = ""
+    ending: EndingVerdict = Field(default_factory=EndingVerdict)
+    sanity: SanityPolicy = Field(default_factory=SanityPolicy)
+    combat_damage: CombatDamage = Field(default_factory=CombatDamage)
+    next_direction: DirectionPolicy = Field(default_factory=DirectionPolicy)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _tolerate_wrong_shapes(cls, data):
+        if not isinstance(data, dict):
+            return data
+        data = dict(data)
+        for name, field in cls.model_fields.items():
+            sub_cls = field.annotation
+            if not (isinstance(sub_cls, type) and issubclass(sub_cls, BaseModel)):
+                continue
+            val = data.get(name)
+            if name in data and not isinstance(val, (dict, BaseModel)):
+                data[name] = {}
+            elif isinstance(val, dict):
+                data[name] = _coerce_str_fields(sub_cls, dict(val))
+        return _coerce_str_fields(cls, data)
+
+
+def build_bookkeeper_messages(
+    session: GameSession,
+    module: Module,
+    player_char: Character,
+    events: list[Any],
+    pre_gen_seq: int,
+    teammates: list[Character] | None = None,
+    plan: TurnPlan | None = None,
+) -> list[dict]:
+    """叙事后记账器的输入：本轮玩家输入 + 本轮**已经播出**的旁白/对白/骰子/系统事件。
+
+    记账对象从「猜测模糊输入」变成「整理已发生事实」：线索只记 KP 真的写出来的、物品只记
+    真的到手/用掉的、剧情钩子只在本轮事实确凿满足 when 时才置。
+    """
+    teammates = teammates or []
+    flags = _active_flags(session)
+    visible_ids = _visible_scene_ids(session)
+    clue_ledger = world_memory.discovered_clue_status(session.world_state or {})
+    aired = [
+        _event_brief(e) for e in events
+        if int(getattr(e, "sequence_num", 0) or 0) > pre_gen_seq
+        and (getattr(e, "content", "") or "").strip()
+    ]
+    all_names = [player_char.name] + [t.name for t in teammates]
+    signals = director_signals.compute_signals(events, module, session.world_state or {}, all_names)
+    payload = {
+        "player_inputs": _current_turn_inputs(
+            [e for e in events if int(getattr(e, "sequence_num", 0) or 0) <= pre_gen_seq]
+        ),
+        "aired_this_turn": aired,
+        "pre_turn_intent": plan.intent.model_dump() if plan is not None else {},
+        "check_pending": bool(
+            plan is not None and plan.requires_check
+            and (session.turn_state or {}).get("pending_checks")
+        ),
+        "player": _compact_player(player_char),
+        "teammates": [_compact_player(t) for t in teammates],
+        "visible_clues": [
+            {
+                "id": c.get("id", ""), "name": c.get("name", ""),
+                "description": c.get("description", ""),
+                "status": clue_ledger.get(c.get("id", ""), "unknown"),
+            }
+            for c in _filter_visible_items(module.clues, visible_ids)
+        ],
+        "plot_hooks": plot_progress.pending_hooks(module, flags),
+        "endings": [
+            {
+                "id": e.get("id", ""), "name": e.get("name", ""),
+                "when": (e.get("when") or {}).get("text", "")
+                if isinstance(e.get("when"), dict) else (e.get("when") or ""),
+            }
+            for e in (getattr(module, "endings", None) or [])
+            if isinstance(e, dict) and e.get("id")
+        ] if not (session.world_state or {}).get("ending_reached") else [],
+        "director_signals": signals.to_prompt() if (
+            signals.has_actionable() or signals.unresolved_threads
+        ) else "",
+    }
+    return [
+        {
+            "role": "system",
+            "content": (
+                "你是 TRPG 的叙事后记账员。本轮叙事已经播出，你只负责把**已经发生**的事实登记成结构化"
+                "台账，不写叙事、不做新裁定。判据只有 aired_this_turn（本轮已播出的旁白/对白/骰子/系统事件）"
+                "与 player_inputs（本轮玩家原话）；只打算、只讨论、只差一步的都不算。"
+                "只输出一个 JSON object，不要输出 Markdown。"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                "请按以下字段登记本轮台账（没有就留空/默认）：\n"
+                "· revealed_clue_ids：visible_clues 里**本轮旁白确实把内容摆到玩家面前**的线索 id"
+                "（只出现名字、顺笔带过环境不算；status=known 的不再列）。clue_reveal_level："
+                "hint=只露端倪、direct=完整揭示；没有就 none。KP 没写到的线索绝不提前登记。\n"
+                "· items_gained / items_lost：本轮叙事里**已然**到手或用掉、损毁、交出的物品"
+                "（name、qty、who=角色名、kind 可选 consumable/gear/key/document）；check_pending=true 时"
+                "被那次检定门控的收获不填。\n"
+                "· set_flags / clear_flags / flag_reason：plot_hooks 里某条 when 被本轮已发生的事实"
+                "**确凿满足**时，原样填它的标志并一句话写依据；只能用 plot_hooks 出现过的标志名。\n"
+                "· ending.reached_id / ending.reason：本轮事实确凿满足 endings 某条 when 时才填，id 必须来自列表。\n"
+                "· sanity：本轮旁白让角色目睹/得知会动摇心智的恐怖、而 aired_this_turn 里还没有对应的"
+                "理智检定时，trigger=true 并给 source、success_loss、failure_loss、witnesses。\n"
+                "· combat_damage：战斗中本轮已命中敌人的非常规/范围攻击（燃烧弹、爆炸），格式同规划器。\n"
+                "· next_direction：给**下一轮**的导演节奏建议——pacing 只能是 hold/tighten/release，"
+                "spotlight 是角色名数组，nudge/foreshadow 是一句话（可参考 director_signals）。\n"
+                + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            ),
+        },
+    ]
+
+
+async def run_post_turn_bookkeeper(llm: Any, messages: list[dict]) -> BookkeepingPlan | None:
+    """跑一次叙事后记账；失败/超时返回 None（本轮不记这些账，等同旧流程漏记，不影响叙事）。"""
+    try:
+        bundle = agent_runtime.ContextBundle.from_messages(
+            messages, budget_tokens=None, visibility=("kp", "planner"),
+            metadata={"agent": "bookkeeper"},
+        ).fit()
+        raw = await asyncio.wait_for(
+            llm.complete(bundle.for_model(), temperature=0, response_format={"type": "json_object"}),
+            timeout=planner_timeout_seconds(),
+        )
+    except asyncio.TimeoutError:
+        logger.warning("叙事后记账器超时，本轮跳过结构化记账")
+        return None
+    except Exception:
+        logger.exception("叙事后记账器调用失败，本轮跳过结构化记账")
+        return None
+    data = _extract_json_object(raw, salvage_truncated=True)
+    if data is None:
+        logger.warning("叙事后记账器输出无法解析为 JSON；原始片段：%s", str(raw)[:200])
+        return None
+    try:
+        return BookkeepingPlan.model_validate(data)
+    except (ValidationError, TypeError, ValueError) as exc:
+        logger.warning("叙事后记账器 JSON 不符合 schema：%s", exc)
+        return None
+
+
+def merge_bookkeeping(plan: TurnPlan | None, book: BookkeepingPlan | None) -> TurnPlan | None:
+    """把事后记账并回本轮计划，交给既有的后置效果流水线（物品/伤害/标志）落地。
+
+    线索揭示改写进 clue_policy（reveal_level 非 none 才入账）；SAN 只在事前没判时补上。"""
+    if plan is None or book is None:
+        return plan
+    update: dict[str, Any] = {
+        "items_gained": list(book.items_gained),
+        "items_lost": list(book.items_lost),
+        "ending": book.ending.model_copy(),
+        "combat_damage": book.combat_damage.model_copy(),
+        "direction": book.next_direction.model_copy(),
+        "scene_policy": plan.scene_policy.model_copy(update={
+            "set_flags": list(book.set_flags),
+            "clear_flags": list(book.clear_flags),
+            "flag_reason": book.flag_reason,
+        }),
+        "clue_policy": plan.clue_policy.model_copy(update={
+            "action_matches_clue": bool(book.revealed_clue_ids),
+            "candidate_clue_ids": list(book.revealed_clue_ids),
+            "reveal_level": book.clue_reveal_level if book.revealed_clue_ids else "none",
+            "notes": book.clue_notes,
+        }),
+    }
+    if not plan.sanity.trigger and book.sanity.trigger:
+        update["sanity"] = book.sanity.model_copy()
+    return plan.model_copy(update=update)
+
+
 # 供 KPAgent 识别「本轮是必发检定的裁定轮」的稳定标记：出现在注入消息里即代表本轮
 # requires_check=true。检定轮对「只写尝试、以指令收尾、不提前泄结果」的服从度要求极高，
 # 高温采样会让模型忍不住把「敲出空响、摸到暗缝」写出来——故 KP 见此标记时压低采样温度，
@@ -1163,8 +1655,25 @@ async def run_turn_planner(llm: Any, messages: list[dict]) -> TurnPlan | None:
 REQUIRES_CHECK_MARKER = "【本轮必须发起检定"
 
 
+def _directive_text(text: str) -> str:
+    """指令参数按半角逗号切分，自由文本里的半角逗号/方括号会把指令切坏。"""
+    return (text or "").strip().replace(",", "，").replace("[", "【").replace("]", "】")
+
+
 def _check_directive(check: CheckPlan) -> str:
-    """按计划里的 check 拼出本轮必须发的 [DICE_CHECK] 指令原文，直接喂给 KP 照发。"""
+    """按计划里的 check 拼出本轮必须发的 [DICE_CHECK] 或 [ROLL_DICE] 指令原文，直接喂给 KP 照发。"""
+    notation = (check.notation or "").strip()
+    condition = _directive_text(check.condition_plan)
+    if notation:
+        parts = [f"notation={notation}"]
+        reason = _directive_text(check.reason)
+        if reason:
+            parts.append(f"reason={reason}")
+        if check.visibility and check.visibility != "open":
+            parts.append(f"visibility={check.visibility}")
+        if condition:
+            parts.append(f"condition_plan={condition}")
+        return f"[ROLL_DICE: {', '.join(parts)}]"
     parts = [f"skill={check.skill or '侦查'}"]
     if check.difficulty:
         parts.append(f"difficulty={check.difficulty}")
@@ -1176,17 +1685,18 @@ def _check_directive(check: CheckPlan) -> str:
         parts.append(f"bonus={check.bonus}")
     if check.penalty:
         parts.append(f"penalty={check.penalty}")
-    reason = (check.modifier_reason or "").strip()
+    reason = _directive_text(check.modifier_reason)
     if reason and (check.bonus or check.penalty):
-        # 指令参数按半角逗号切分，理由里的半角逗号/方括号会把指令切坏
-        reason = reason.replace(",", "，").replace("[", "【").replace("]", "】")
         parts.append(f"modifier_reason={reason}")
+    if condition:
+        parts.append(f"condition_plan={condition}")
     return f"[DICE_CHECK: {', '.join(parts)}]"
 
 
 def build_turn_plan_message(plan: TurnPlan) -> dict:
     content = {
         "turn_kind": plan.turn_kind,
+        "intent": plan.intent.model_dump(),
         "player_intent": plan.player_intent,
         "requires_check": plan.requires_check,
         "auto_outcome": plan.auto_outcome,
@@ -1230,7 +1740,40 @@ def build_turn_plan_message(plan: TurnPlan) -> dict:
     # 既不发指令又提前泄露了本该靠检定才发现的线索存在与位置。这是本文件评估回路里
     # plan_adherence 连续不过的根因。
     check_block = ""
-    if plan.requires_check:
+    if plan.requires_check and plan.check.notation.strip():
+        directive = _check_directive(plan.check)
+        check_block = (
+            "\n\n----------------------------------------\n"
+            + REQUIRES_CHECK_MARKER
+            + "（自定义随机决定骰）——最高优先级硬约束】\n"
+            f"玩家本轮请求的是自定义随机骰「{plan.check.notation.strip()}」，**不是** CoC 技能或属性检定。\n"
+            "请直接调用 `roll_dice`（文本指令模式下原样输出下面这行作为最后一行）并就此停笔：\n"
+            f"    {directive}\n"
+            "硬性要求：\n"
+            "1. **绝不要**偷换成 `dice_check(skill=\"幸运\")` 或其他技能检定。\n"
+            "2. **绝不要复读上一轮已经描写过的环境、岔路或声音**；可以直接不写旁白只调 `roll_dice`，"
+            "或最多写一句简短过渡（不超过 25 字）。\n"
+            "3. 点数落地前绝不预测结果，也不要提前替玩家执行任何条件分支（移动/行动等点数落地后再演）。\n"
+        )
+    elif plan.requires_check and plan.check.authority == "advisory":
+        # 软建议：快模型对常规行动的初步判断，没有硬约束标记（KPAgent 不降温、不补指令，
+        # 工具循环也不兜底补挂）——主 KP 握有完整对话史，以它的判断为准。
+        check = plan.check
+        suggestion = f"skill={check.skill or '侦查'}，difficulty={check.difficulty or 'normal'}"
+        if check.chars:
+            suggestion += f"，chars={check.chars}"
+        check_block = (
+            "\n\n----------------------------------------\n"
+            "【检定参考建议（可由你按上下文覆写）】\n"
+            f"规划器初步建议本轮发起一次检定（{suggestion}）"
+            + (f"，依据：{check.reason.strip()}" if check.reason.strip() else "")
+            + "。\n"
+            "但你掌握完整对话历史：若判断玩家的真实意图属于日常感官/常识即可直接叙述的行动，"
+            "或更适合换成另一项技能 / `roll_dice`，**以你的判断为准**，无需硬凑这次检定。\n"
+            "若你决定检定：只写尝试的过程动作就调用检定工具收束，不提前写出结果或线索的存在与位置；"
+            "若决定免检：直接写出当前光线与距离下一眼可见的事实，不泄露需检定才能发现的隐藏内容。\n"
+        )
+    elif plan.requires_check:
         directive = _check_directive(plan.check)
         check_block = (
             "\n\n----------------------------------------\n"
@@ -1264,6 +1807,16 @@ def build_turn_plan_message(plan: TurnPlan) -> dict:
             "注意：正确写法只写到「玩家伸手去敲/去摸」的动作就停住并发指令，绝不写这一敲/一摸「反馈出了什么」"
             "（不写回响是否发空、不写有没有缝隙）。\n"
             "再强调一次：本次回复务必以这一行结束，且这必须是回复真正的最后一行 —— " + directive + "\n"
+        )
+
+    # 条件方案：随检定/随机骰挂起，点数落地后由续写兑现——这里先让 KP 知道别抢跑。
+    condition_block = ""
+    if plan.requires_check and plan.check.condition_plan.strip():
+        condition_block = (
+            "\n\n【玩家本轮预先声明的条件方案】\n"
+            f"{plan.check.condition_plan.strip()}\n"
+            "发检定/掷骰时把它原样填进 condition_plan 参数（仅内部续写使用，不展示给玩家）；"
+            "结果落地前不要提前执行任何分支。\n"
         )
 
     # 自动结局：虚构态势已让结果确定（免检），KP 必须据裁定确定性地把结果演出来——
@@ -1351,6 +1904,7 @@ def build_turn_plan_message(plan: TurnPlan) -> dict:
             # 「照发 [DICE_CHECK] 收尾」的遵循率，不能被别的段落挤掉尾巴。
             + false_claim_block
             + plot_block
+            + condition_block
             + check_block
             + auto_block
             + ending_block

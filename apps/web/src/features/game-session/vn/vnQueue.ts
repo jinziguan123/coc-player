@@ -39,6 +39,7 @@ function isCardMessage(msg: ChatMessage): boolean {
   if (msg.type === 'dice') return true
   if (msg.type !== 'system') return false
   return !!md.check_request || md.kind === 'handout' || md.kind === 'travel_suggest'
+    || md.kind === 'clarify_intent'
     || (md.kind === 'illustration' && md.icat !== 'scene')
 }
 

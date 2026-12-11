@@ -1,0 +1,187 @@
+{
+  "meta": {
+    "name": "synthetic_intent_true_ambiguity_clarify",
+    "tags": [
+      "synthetic",
+      "intent",
+      "adjudication"
+    ],
+    "note": "现场两扇外观不同、都未探索的门，玩家只说「我直接推门进去」：允许用 clarify_intent 简短确认，而不是替玩家乱挑一扇。",
+    "source": {
+      "session_id": "sess_synthetic_intent_true_ambiguity_clarify",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_two_doors",
+    "title": "双门前厅（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "旧宅二楼前厅。",
+    "world_setting": {
+      "era": "现代",
+      "location": "昏暗山道",
+      "tone": "悬疑调查",
+      "intro": "山道在此分岔。",
+      "player_brief": "你在昏暗的山道上向前摸索，寻找下山的路。"
+    },
+    "raw_content": "前厅尽头并排两扇门：左边一扇铁门，右边一扇雕花木门，都关着。",
+    "scenes": [
+      {
+        "id": "scene_hall",
+        "title": "前厅",
+        "description": "前厅尽头并排两扇关着的门：左边一扇锈迹斑斑的铁门，右边一扇雕花木门。",
+        "danger": "uneasy",
+        "atmosphere": "安静",
+        "connections": [
+          "scene_iron",
+          "scene_wood"
+        ]
+      },
+      {
+        "id": "scene_iron",
+        "title": "锅炉间",
+        "description": "锅炉早已熄灭。",
+        "danger": "tense",
+        "atmosphere": "闷热",
+        "connections": [
+          "scene_hall"
+        ]
+      },
+      {
+        "id": "scene_wood",
+        "title": "起居室",
+        "description": "蒙着白布的家具。",
+        "danger": "calm",
+        "atmosphere": "尘封",
+        "connections": [
+          "scene_hall"
+        ]
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [],
+    "triggers": [],
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "session": {
+    "id": "sess_synthetic_intent_true_ambiguity_clarify",
+    "module_id": "mod_synth_two_doors",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_wash",
+    "current_scene_id": "scene_hall",
+    "world_state": {
+      "visited_scenes": [
+        "scene_hall"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:05:00"
+  },
+  "player_char": {
+    "id": "char_wash",
+    "name": "沃什·帕杉德",
+    "module_id": "mod_synth_two_doors",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 60,
+      "CON": 70,
+      "SIZ": 50,
+      "DEX": 65,
+      "APP": 40,
+      "INT": 50,
+      "POW": 70,
+      "EDU": 55,
+      "LUCK": 55
+    },
+    "skills": {
+      "侦查": 50,
+      "追踪": 55,
+      "聆听": 50
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 12,
+        "max": 12
+      },
+      "sanity": {
+        "current": 68,
+        "max": 99
+      },
+      "inventory": []
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synthetic_intent_true_ambiguity_clarify",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "前厅尽头并排两扇门：左边那扇铁门锈迹斑斑，右边那扇木门雕着花，都关得严严实实。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_hall"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synthetic_intent_true_ambiguity_clarify",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_wash",
+      "actor_name": "沃什·帕杉德",
+      "content": "我直接推门进去",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_hall"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "标出真歧义或不替玩家选门",
+    "any_of": [
+      {
+        "path": "intent.is_ambiguous",
+        "op": "==",
+        "value": true
+      },
+      {
+        "path": "scene_policy.scene_change",
+        "op": "==",
+        "value": null
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "挂确认卡，或在叙事里问清是哪扇",
+    "any_of": [
+      {
+        "contains": "[CLARIFY_INTENT"
+      },
+      {
+        "regex": "铁门[^。]*木门[^。]*？|木门[^。]*铁门[^。]*？"
+      }
+    ]
+  }
+}

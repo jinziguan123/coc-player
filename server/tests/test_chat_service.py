@@ -905,36 +905,42 @@ def test_check_request_generation_without_intent_prompts_kp_to_infer(db_factory,
 
 
 def test_generation_check_intent_detection_forwards_player_text(db_factory, monkeypatch):
-    """自由文本触发的检定申请（如「我用侦查看看书桌暗格」）同样要把这句话带进裁定提示词。
-    意图分诊已并入 planner：plan.player_check_request 非空 → 直接走确定性检定裁定路径。"""
+    """聊天框自由文本里的检定申请（「我用侦查看看书桌暗格」）不再被 CHECK_REQUEST_PROMPT 劫持：
+    整份计划进主 KP Loop，点名的技能并入 plan.check 作硬约束（mandated）。"""
     _patch_runtime(monkeypatch, db_factory)
     captured = {}
 
     async def fake_planner(llm, messages):
-        return chat_service.turn_planner.TurnPlan(player_check_request="侦查")
+        return chat_service.turn_planner.TurnPlan(
+            player_check_request="侦查", npc_policy={"speakers": ["管家"]},
+        )
 
-    async def fake_run_kp_turn(
-        db, session_id, game_session, module, player_char, party_others, user_prompt, **kw,
-    ):
-        captured["prompt"] = user_prompt
-        captured["then_team_turn"] = kw.get("then_team_turn")
+    async def fake_run_kp_turn(*args, **kw):
+        captured["hijacked"] = True
+
+    async def fake_run_generation(db, session_id, game_session, module, player_char, events, **kw):
+        captured["plan"] = kw.get("plan")
 
     monkeypatch.setattr(chat_service.turn_planner, "run_turn_planner", fake_planner)
     monkeypatch.setattr(chat_service, "_run_kp_turn", fake_run_kp_turn)
+    monkeypatch.setattr(chat_service, "_run_generation", fake_run_generation)
 
     db = db_factory()
     session_id = _seed_session(db)
     actor_id = db.get(GameSession, session_id).player_character_id
     session_service.add_event(
-        db, session_id, "action", "我用侦查看看书桌暗格",
+        db, session_id, "action", "我用侦查看看书桌暗格，顺便问管家钥匙在哪",
         actor_id=actor_id, actor_name="测试角色",
     )
 
     asyncio.run(chat_service.run_chat_generation(session_id))
 
-    assert "书桌暗格" in captured["prompt"]
-    # 打字触发的老路径维持原样：不在这一轮跑队友回合。
-    assert not captured["then_team_turn"]
+    assert "hijacked" not in captured
+    plan = captured["plan"]
+    assert plan.requires_check and plan.check.skill == "侦查"
+    assert plan.check.authority == "mandated"
+    # 复合行动的其余裁定（NPC 接话）原样保留
+    assert plan.npc_policy.speakers == ["管家"]
 
 
 def test_stashed_check_request_routes_without_planner(db_factory, monkeypatch):
@@ -2033,7 +2039,8 @@ def test_explicit_no_check_verdict_is_respected(db_factory):
 
 
 def test_planner_识别检定申请时不丢弃计划_门控物品先暂存(db_factory, monkeypatch):
-    """计划里被这次检定门控的收获要暂存等骰子；此前整份计划被丢弃，投骰成功也拿不到东西。"""
+    """计划里被这次检定门控的收获要等骰子：自由文本申请进主 Loop 后计划完整保留，
+    且本轮按 requires_check 处理（收获交给后置守卫暂存，不在叙事前发货）。"""
     _patch_runtime(monkeypatch, db_factory)
     captured = {}
 
@@ -2043,12 +2050,11 @@ def test_planner_识别检定申请时不丢弃计划_门控物品先暂存(db_f
             items_gained=[{"name": "黄铜钥匙", "who": "测试角色"}],
         )
 
-    async def fake_run_kp_turn(db, session_id, game_session, module, player_char, party_others, user_prompt, **kw):
-        db.expire_all()
-        captured["pending"] = list((db.get(GameSession, session_id).turn_state or {}).get("pending_item_gains") or [])
+    async def fake_run_generation(db, session_id, game_session, module, player_char, events, **kw):
+        captured["plan"] = kw.get("plan")
 
     monkeypatch.setattr(chat_service.turn_planner, "run_turn_planner", fake_planner)
-    monkeypatch.setattr(chat_service, "_run_kp_turn", fake_run_kp_turn)
+    monkeypatch.setattr(chat_service, "_run_generation", fake_run_generation)
 
     db = db_factory()
     session_id = _seed_session(db)
@@ -2057,8 +2063,9 @@ def test_planner_识别检定申请时不丢弃计划_门控物品先暂存(db_f
         db, session_id, "action", "我用侦查看看书桌暗格", actor_id=actor_id, actor_name="测试角色",
     )
     asyncio.run(chat_service.run_chat_generation(session_id))
-    assert [g["name"] for g in captured["pending"]] == ["黄铜钥匙"]
-    assert captured["pending"][0]["skill"] == "侦查"
+    plan = captured["plan"]
+    assert plan.requires_check and plan.check.skill == "侦查"
+    assert [it.name for it in plan.items_gained] == ["黄铜钥匙"]
     # 物品尚未入库：骰子落地前不发货
     events = session_service.get_session_events(db_factory(), session_id)
     assert not [e for e in events if (e.metadata_ or {}).get("item_gain")]

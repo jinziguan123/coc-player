@@ -171,6 +171,26 @@ def find_pending_check(
     return None
 
 
+def find_pending_generic_roll(
+    db: Session, session_id: str, char_id: str | None, notation: str,
+) -> dict | None:
+    """查找同一角色、同一自定义骰式尚未完成的待投请求（用于去重）。"""
+    session = db.get(GameSession, session_id)
+    if not session:
+        return None
+    pending = (session.turn_state or {}).get("pending_checks") or {}
+    norm = (notation or "").strip().lower()
+    for check in pending.values():
+        if (
+            isinstance(check, dict)
+            and check.get("kind") == "generic_roll"
+            and check.get("char_id") == char_id
+            and str(check.get("notation") or "").strip().lower() == norm
+        ):
+            return dict(check)
+    return None
+
+
 def find_pending_san_check(
     db: Session, session_id: str, char_id: str, source: str,
 ) -> dict | None:

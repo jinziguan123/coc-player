@@ -795,16 +795,17 @@ def test_registry_covers_all_regex_commands():
     """注册表收编全部终止型指令 + say（结构化对话工具）；GROUP 仍是纯文本标注不入表。"""
     tags = {spec.tag for spec in kp_tools.REGISTRY}
     assert tags == {
-        "DICE_CHECK", "OPPOSED_CHECK", "SAN_CHECK", "HP_CHANGE", "NPC_ACT",
+        "DICE_CHECK", "ROLL_DICE", "OPPOSED_CHECK", "SAN_CHECK", "HP_CHANGE", "NPC_ACT",
         "SCENE_CHANGE", "RULE_LOOKUP", "MODULE_LOOKUP", "RECALL_HISTORY",
         "SET_FLAG", "CLEAR_FLAG", "BEAT",
         "HANDOUT", "SAY", "START_COMBAT", "START_CHASE", "TRAVEL_SUGGEST",
-        "BLOCK_PATH", "UNBLOCK_PATH", "MARK_SEEN", "SET_MOOD",
+        "BLOCK_PATH", "UNBLOCK_PATH", "MARK_SEEN", "SET_MOOD", "CLARIFY_INTENT",
     }
     assert "GROUP" not in tags
     required = {spec.name: spec.parameters["required"] for spec in kp_tools.REGISTRY}
     # reason 必填：投骰卡上的「因何而检」是玩家投骰前唯一能看到的说明，不能靠 KP 自觉
     assert required["dice_check"] == ["skill", "reason"]
+    assert required["roll_dice"] == ["notation", "reason"]
     assert required["say"] == ["who", "text"]
     assert required["npc_act"] == ["npc_id", "trigger"]
     assert required["rule_lookup"] == ["query"]
@@ -812,6 +813,7 @@ def test_registry_covers_all_regex_commands():
     assert required["set_flag"] == ["flag"]
     assert required["beat"] == ["id"]
     assert required["handout"] == ["id"]
+    assert required["clarify_intent"] == ["question"]
     # OpenAI schema 形态 + exclude 裁剪
     schemas = kp_tools.openai_tool_schemas(exclude={"rule_lookup"})
     names = [s["function"]["name"] for s in schemas]

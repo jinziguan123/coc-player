@@ -131,8 +131,14 @@ export function diceSpecsOf(metadata: Record<string, unknown> | undefined): Dice
   return out
 }
 
+// dice-box-threejs 原生支持的 3D 多面体/硬币面数（含 d2、d3、d4、d6、d8、d10、d12、d20、d100）。
+// 非常规面数（如 1d5、1d7、1d50）没有对应 3D 模型，直接跳过动画，避免干等 2.5s 兜底超时。
+const SUPPORTED_3D_SIDES = new Set([2, 3, 4, 6, 8, 10, 12, 20, 100])
+
 function hasDiceToRoll(spec: DiceSpec | undefined): boolean {
   if (!spec) return false
-  if (spec.kind === 'pool') return (spec.dice?.length ?? 0) > 0
+  if (spec.kind === 'pool') {
+    return (spec.dice?.length ?? 0) > 0 && spec.dice.every((d) => SUPPORTED_3D_SIDES.has(d.sides))
+  }
   return true
 }

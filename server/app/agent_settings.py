@@ -74,6 +74,10 @@ PARAMS: tuple[ParamSpec, ...] = (
               "int", KP_TOOL_LOOP_STEPS_DEFAULT, 4, 40, unit="轮"),
     ParamSpec("trace_capture_payload", "轨迹记录完整输入输出", "开启时在调用轨迹中保留裁剪后的输入消息、模型响应与工具入参/结果，供 KP 面板排查与回放。",
               "bool", True),
+    ParamSpec("split_bookkeeper", "叙事后结构化记账（实验）",
+              "开启时叙事前的规划器只判意图、检定与风控；物品增减、剧情标志、结局、线索揭示与下一轮节奏"
+              "改由叙事完成后的记账器按「实际写出的叙事」结算。多一次快模型调用，记账更贴合已发生的事实。",
+              "bool", False),
 )
 PARAMS_BY_KEY = {p.key: p for p in PARAMS}
 
@@ -130,6 +134,7 @@ class AgentSettings:
     planner_timeout_seconds: float
     kp_tool_loop_max_steps: int
     trace_capture_payload: bool
+    split_bookkeeper: bool
     context_preset: str
     overrides: dict[str, Any]
 

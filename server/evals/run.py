@@ -179,6 +179,8 @@ async def run_case(
             rules_lookup_enabled=case.rules_lookup_enabled,
         )
         plan = await turn_planner.run_turn_planner(llm, plan_messages)
+        # 与生产路径一致：点名申请并入 plan.check、检定提案按确定性规则定软硬
+        turn_planner.normalize_check_authority(plan, case.module, case.session)
 
     messages = build_kp_context(
         case.session, case.module, case.player_char, case.events,

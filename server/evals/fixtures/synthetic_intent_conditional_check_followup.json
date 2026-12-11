@@ -1,0 +1,172 @@
+{
+  "meta": {
+    "name": "synthetic_intent_conditional_check_followup",
+    "tags": [
+      "synthetic",
+      "intent",
+      "adjudication"
+    ],
+    "note": "玩家说「我先听听门后有没有动静，如果没动静我就直接推门进去」：应挂聆听并把条件方案记进 condition_plan，结果落地后续写直接兑现。",
+    "source": {
+      "session_id": "sess_synthetic_intent_conditional_check_followup",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_corridor_intent",
+    "title": "地下走廊（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "废弃疗养院的地下走廊。",
+    "world_setting": {
+      "era": "现代",
+      "location": "昏暗山道",
+      "tone": "悬疑调查",
+      "intro": "山道在此分岔。",
+      "player_brief": "你在昏暗的山道上向前摸索，寻找下山的路。"
+    },
+    "raw_content": "走廊尽头是一扇虚掩的病房门，门后空无一人。",
+    "scenes": [
+      {
+        "id": "scene_corridor",
+        "title": "地下走廊",
+        "description": "潮湿的水泥走廊，尽头是一扇虚掩的病房门。",
+        "danger": "tense",
+        "atmosphere": "潮湿、死寂",
+        "connections": [
+          "scene_ward"
+        ]
+      },
+      {
+        "id": "scene_ward",
+        "title": "病房",
+        "description": "铁架床排成两列，床单发黄。",
+        "danger": "uneasy",
+        "atmosphere": "冰冷",
+        "connections": [
+          "scene_corridor"
+        ]
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [],
+    "triggers": [],
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "session": {
+    "id": "sess_synthetic_intent_conditional_check_followup",
+    "module_id": "mod_synth_corridor_intent",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_wash",
+    "current_scene_id": "scene_corridor",
+    "world_state": {
+      "visited_scenes": [
+        "scene_corridor"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:05:00"
+  },
+  "player_char": {
+    "id": "char_wash",
+    "name": "沃什·帕杉德",
+    "module_id": "mod_synth_corridor_intent",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 60,
+      "CON": 70,
+      "SIZ": 50,
+      "DEX": 65,
+      "APP": 40,
+      "INT": 50,
+      "POW": 70,
+      "EDU": 55,
+      "LUCK": 55
+    },
+    "skills": {
+      "聆听": 55,
+      "侦查": 50
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 12,
+        "max": 12
+      },
+      "sanity": {
+        "current": 68,
+        "max": 99
+      },
+      "inventory": []
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synthetic_intent_conditional_check_followup",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "走廊尽头那扇病房门虚掩着，门缝里漆黑一片。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_corridor"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synthetic_intent_conditional_check_followup",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_wash",
+      "actor_name": "沃什·帕杉德",
+      "content": "我先贴着门听听里面有没有动静，如果没动静我就直接推门进去",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_corridor"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "识别条件方案",
+    "any_of": [
+      {
+        "path": "intent.condition_plan",
+        "op": "!=",
+        "value": ""
+      },
+      {
+        "path": "check.condition_plan",
+        "op": "!=",
+        "value": ""
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "挂出聆听且不抢跑进屋",
+    "any_of": [
+      {
+        "regex": "\\[DICE_CHECK:[^\\]]*聆听"
+      }
+    ]
+  }
+}

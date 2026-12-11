@@ -845,6 +845,19 @@ def _record_turn_usage(
         logger.exception("落库回合 usage 失败（忽略）")
 
 
+def any_check_since(db: Session, session_id: str, pre_gen_seq: int) -> bool:
+    """本次生成里是否发生过任何技能检定/掷骰（已掷出的骰，或挂出的待投卡；不含理智检定）。"""
+    for ev in session_service.get_session_events(db, session_id):
+        if (ev.sequence_num or 0) <= pre_gen_seq:
+            continue
+        meta = ev.metadata_ or {}
+        if ev.event_type == "dice" and str(meta.get("skill") or "").upper() != "SAN":
+            return True
+        if ev.event_type == "system" and meta.get("check_request") and meta.get("kind") != "san_check":
+            return True
+    return False
+
+
 def checks_hung_since(db: Session, session_id: str, pre_gen_seq: int) -> bool:
     """本次生成里是否已挂出仍待玩家投掷的技能检定（不含理智检定卡）。
 

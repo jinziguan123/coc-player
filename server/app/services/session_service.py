@@ -58,6 +58,7 @@ from app.services.turn_state_service import (  # noqa: F401
     append_pending_group_check_result,
     commit_turn,
     find_pending_check,
+    find_pending_generic_roll,
     find_pending_san_check,
     get_pending_check,
     get_pending_luck,

@@ -44,6 +44,8 @@ import { speakableText, stopSpeech } from '@/features/game-session/speech'
 import { DiceRoller, type DiceRollerHandle, type DiceSpec } from '../components/game/DiceRoller'
 import { diceSpecsOf } from '../components/game/diceNotation'
 import { CheckRequestCard } from '../components/game/CheckRequestCard'
+import { ClarifyIntentMessage } from '../components/game/ClarifyIntentMessage'
+import { answeredClarifyIds } from '../components/game/clarifyIntent'
 import { LuckOfferCard } from '../components/game/LuckOfferCard'
 import { StreamTail } from '../components/game/StreamTail'
 import { VnStage } from '@/features/game-session/vn/VnStage'
@@ -1005,6 +1007,11 @@ export function GameSessionPage() {
     if (!currentSession) return
     setHandledSuggests(markSuggestionHandled(currentSession.id, eventId))
   }
+  // 真歧义确认卡：点选项 = 当作本回合行动送进暂存（同输入框发言），卡片置灰。
+  const pickClarifyOption = async (eventId: string, option: string) => {
+    if (!currentSession) return
+    await sendMessage(option); setHandledSuggests(markSuggestionHandled(currentSession.id, eventId))
+  }
 
   // 初次加载/刷新落底：此刻 markdown 等内容布局会在随后一段时间里持续膨胀，单次（甚至两帧）
   // 滚动都会朝偏小的 scrollHeight 落在半空。改为在一个有限窗口内「持续钉底」——每帧把主区与各
@@ -1852,6 +1859,7 @@ export function GameSessionPage() {
             }
           }
           // 每条消息外包一层带 data-mid 的容器（供检索跳转定位）；自己的暂存发言叠加编辑/删除。
+          const answeredClarify = answeredClarifyIds(messages)
           const renderRow = (msg: ChatMessage) => {
             if (editingId && editingId === msg.id) {
               return (
@@ -1928,6 +1936,8 @@ export function GameSessionPage() {
               return <DiceMessage key={msg.id} msg={msg} fresh={isFresh(msg)} />
             }
             if (msg.type === 'system') {
+              // 真歧义确认卡：KP 拿不准玩家指的是哪个对象 / 是否立刻执行时问的一句，不耗回合。
+              if (msg.metadata?.kind === 'clarify_intent') return <ClarifyIntentMessage key={msg.id} msg={msg} myCharId={myCharId} isKp={isKp} streaming={streaming} fresh={isFresh(msg)} onPick={(id, opt) => void pickClarifyOption(id, opt)} answered={!!msg.id && (handledSuggests.has(msg.id) || answeredClarify.has(msg.id))} />
               // 「要不要去某处」建议卡：KP 主动建议、或玩家嘴上说了要去却没点地图时挂出来。
               // 同意 → 前往进本回合暂存（和大地图点选同一条路）；不同意 → 什么都不发生。
               if (msg.metadata?.kind === 'travel_suggest') {

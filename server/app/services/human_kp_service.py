@@ -346,6 +346,7 @@ async def generate_turn_plan(
     messages = _with_kp_notes(game_session, turn_planner.build_turn_plan_messages(
         game_session, module, player, events, teammates=others,
         rules_lookup_enabled=rules_enabled, rule_excerpts=rule_hits,
+        pre_turn_only=False,   # 真人 KP 参谋要的是整份裁定建议（含物品/标志/结局）
     ))
     if focus.strip():
         messages.append({

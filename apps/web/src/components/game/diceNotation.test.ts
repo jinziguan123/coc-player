@@ -83,6 +83,21 @@ describe('diceSpecsOf：一条事件要播哪几段骰', () => {
     expect(diceSpecsOf({ dice: pool([4, 5]) }).map((s) => s.kind)).toEqual(['pool'])
   })
 
+  it('1d2 自定义随机决定骰支持原生 3D 投掷，并映射为 1d2@<结果>', () => {
+    const d2: DiceSpec = {
+      kind: 'pool', notation: '1d2', dice: [{ sides: 2, value: 1 }], modifier: 0, total: 1,
+    }
+    expect(diceSpecsOf({ dice: d2 })).toEqual([d2])
+    expect(specToNotation(d2)).toBe('1d2@1')
+  })
+
+  it('3D 引擎不支持的面数（如 1d7）跳过动画避免超时，直接展示结果卡', () => {
+    const d7: DiceSpec = {
+      kind: 'pool', notation: '1d7', dice: [{ sides: 7, value: 4 }], modifier: 0, total: 4,
+    }
+    expect(diceSpecsOf({ dice: d7 })).toEqual([])
+  })
+
   it('没有骰子数据时不播（旧事件、暗投）', () => {
     expect(diceSpecsOf(undefined)).toEqual([])
     expect(diceSpecsOf({})).toEqual([])

@@ -11,6 +11,7 @@ import re
 
 # 骰子与规则工具标签。
 DICE_CHECK_RE = re.compile(r"\[DICE_CHECK:([^\]]*)\]")
+ROLL_DICE_RE = re.compile(r"\[ROLL_DICE:([^\]]*)\]")
 OPPOSED_CHECK_RE = re.compile(r"\[OPPOSED_CHECK:([^\]]*)\]")
 SAN_CHECK_RE = re.compile(r"\[SAN_CHECK:([^\]]*)\]")
 HP_CHANGE_RE = re.compile(
@@ -44,10 +45,13 @@ HANDOUT_RE = re.compile(r"\[HANDOUT[:：\s]\s*([^\]]+?)\s*\]")
 MARK_SEEN_RE = re.compile(r"\[MARK_SEEN[:：\s]\s*([^\]]+?)\s*\]")
 # 配乐氛围：只改 world_state.bgm_override，不出任何聊天卡片（见 services/bgm.py）。
 SET_MOOD_RE = re.compile(r"\[SET_MOOD[:：\s]\s*(?:mood=)?\s*([^\]]+?)\s*\]")
+# 真歧义澄清：玩家行动对象/是否立刻执行存在真歧义时挂一张轻量确认卡（不推进剧情、不耗回合）。
+CLARIFY_INTENT_RE = re.compile(r"\[CLARIFY_INTENT:([^\]]*)\]")
 GROUP_RE = re.compile(r"\[GROUP:([^\]]*)\]")
 
 CMD_TAG_PREFIXES = (
     "DICE_CHECK:",
+    "ROLL_DICE:",
     "OPPOSED_CHECK:",
     "SAN_CHECK:",
     "HP_CHANGE:",
@@ -65,6 +69,7 @@ CMD_TAG_PREFIXES = (
     "HANDOUT:",
     "MARK_SEEN:",
     "SET_MOOD:",
+    "CLARIFY_INTENT:",
 )
 _CMD_TAG_KEYWORDS = tuple(prefix.rstrip(":") for prefix in CMD_TAG_PREFIXES)
 

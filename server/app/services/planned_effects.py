@@ -379,10 +379,7 @@ def _narrated_turn_text(db: Session, session_id: str, pre_gen_seq: int) -> str:
 
 #: KP 明确裁定「这次不用掷」的措辞。命中就认它裁定过了，不再补挂检定。
 #: 只认明说的——KP 若压根没提检定、直接写了段叙事，那不是裁定，是把玩家的申请顺过去了。
-_NO_CHECK_PHRASES = (
-    "无需检定", "不需要检定", "无须检定", "不必检定", "不用检定", "无需再检定",
-    "无需掷骰", "不用掷骰", "不必掷骰", "无需骰", "不用投骰", "无需投骰",
-)
+_NO_CHECK_PHRASES = turn_planner.NO_CHECK_PHRASES
 
 
 def requested_check_settled(

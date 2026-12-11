@@ -18,6 +18,7 @@ from app.ai import tools as kp_tools
 from app.ai.agents.kp_agent import _CHECK_TURN_TEMPERATURE
 from app.ai.prompts.kp_system import (
     KP_DICE_CONTINUATION_PROMPT,
+    KP_GENERIC_ROLL_CONTINUATION_PROMPT,
     KP_MODULE_CONTINUATION_PROMPT,
     KP_RECALL_CONTINUATION_PROMPT,
     KP_RULE_CONTINUATION_PROMPT,
@@ -66,6 +67,7 @@ def _npc_guard(db, session_id, game_session, module, llm, player_char):
 
 
 DICE_CHECK_RE = command_protocol.DICE_CHECK_RE
+ROLL_DICE_RE = command_protocol.ROLL_DICE_RE
 OPPOSED_CHECK_RE = command_protocol.OPPOSED_CHECK_RE
 SAN_CHECK_RE = command_protocol.SAN_CHECK_RE
 HP_CHANGE_RE = command_protocol.HP_CHANGE_RE
@@ -104,6 +106,8 @@ _exec_say = kp_actions._exec_say
 _exec_san_check = turn_effects._exec_san_check
 _exec_hp_change = turn_effects._exec_hp_change
 _exec_dice_check = turn_effects._exec_dice_check
+_exec_roll_dice = turn_effects._exec_roll_dice
+_exec_clarify_intent = turn_effects._exec_clarify_intent
 _exec_scene_change = turn_effects._exec_scene_change
 _exec_flag = turn_effects._exec_flag
 _exec_handout = turn_effects._exec_handout
@@ -298,11 +302,13 @@ def _merge_step_result(result: list, step: list) -> None:
 
 # 裸值容错的单参数指令（[SET_FLAG hint_x] 这类漏写键名的旧习惯）→ 对应参数键
 _SOLO_ARG_KEY = {
+    "roll_dice": "notation",
     "beat": "id", "set_flag": "flag", "clear_flag": "flag", "handout": "id",
     "scene_change": "scene_id", "travel_suggest": "scene_id",
     "block_path": "scene_id", "unblock_path": "scene_id",
     "rule_lookup": "query", "module_lookup": "query", "recall_history": "query",
     "set_mood": "mood",
+    "clarify_intent": "question",
 }
 
 _TEXT_TAG_RE = re.compile(r"\[([A-Z_]{3,})(?:[:：\s]([^\]]*))?\]")
@@ -364,23 +370,72 @@ def tool_mode_messages(llm, extra) -> list[dict]:
     return [kp_tools.tool_mode_message(extra)]
 
 
+def hard_requires_check(plan) -> bool:
+    """本轮是不是硬约束检定轮（降温 + 漏发兜底补挂）。"""
+    return bool(
+        plan is not None and plan.requires_check
+        and getattr(plan.check, "authority", "mandated") == "mandated"
+    )
+
+
+def _kp_declined_named_check(plan, narration: str) -> bool:
+    """玩家点名申请的检定，KP 明说「这无需检定」→ 尊重 KP 的裁定权，不补挂。
+
+    只对玩家点名申请（``player_check_request``）生效：模组机制、线索门控、自定义骰没有
+    免检的余地。与旧指令管线 ``planned_effects.requested_check_fallback_command`` 同一口径。"""
+    if plan is None or not (plan.player_check_request or "").strip():
+        return False
+    if plan.check.notation.strip():
+        return False
+    return any(phrase in (narration or "") for phrase in turn_planner.NO_CHECK_PHRASES)
+
+
+def _attach_condition_plan(tc: ToolCall, plan) -> None:
+    """主 KP 发检定/掷骰时没带条件方案 → 从本轮意图帧透传，确保投骰落地后能回灌续写。"""
+    if tc.name not in ("dice_check", "roll_dice") or plan is None:
+        return
+    condition = (getattr(plan.check, "condition_plan", "") or "").strip()
+    if not condition:
+        return
+    args = tc.arguments if isinstance(tc.arguments, dict) else {}
+    if not str(args.get("condition_plan") or "").strip():
+        args["condition_plan"] = condition
+        tc.arguments = args
+
+
 def _plan_check_call(plan: turn_planner.TurnPlan) -> ToolCall:
-    """裁定轮兜底：按计划的 check 字段拼出确定性补掷的 dice_check 调用
+    """裁定轮兜底：按计划的 check 字段拼出确定性补掷调用
     （与 turn_planner._check_directive 同一语义，等价 KPAgent 的补指令兜底）。"""
     check = plan.check
-    args: dict = {"skill": check.skill or "侦查"}
+    notation = (check.notation or "").strip()
+    if notation:
+        args: dict = {
+            "notation": notation,
+            "reason": (check.reason or "").strip() or "按约定掷骰",
+        }
+        if check.visibility and check.visibility != "open":
+            args["visibility"] = check.visibility
+        if (check.condition_plan or "").strip():
+            args["condition_plan"] = check.condition_plan.strip()
+        return ToolCall(id=f"fallback_{uuid.uuid4().hex[:8]}", name="roll_dice", arguments=args)
+    args = {"skill": check.skill or "侦查"}
     if check.difficulty:
         args["difficulty"] = check.difficulty
     if check.visibility and check.visibility != "open":
         args["visibility"] = check.visibility
     if check.chars:
         args["chars"] = check.chars
+    if check.reason:
+        args["reason"] = check.reason
+    if (check.condition_plan or "").strip():
+        args["condition_plan"] = check.condition_plan.strip()
     return ToolCall(id=f"fallback_{uuid.uuid4().hex[:8]}", name="dice_check", arguments=args)
 
 
 # 工具名 → 这一步之后玩家该看到的等待说明。措辞按玩家视角写，不出现工具名/字段名。
 _STEP_NOTES: dict[str, str] = {
     "dice_check": "守秘人正在结算这次检定…",
+    "roll_dice": "守秘人正在掷骰…",
     "opposed_check": "守秘人正在结算这次对抗…",
     "san_check": "守秘人正在结算理智…",
     "hp_change": "守秘人正在结算伤势…",
@@ -395,6 +450,7 @@ _STEP_NOTES: dict[str, str] = {
     "module_lookup": "守秘人正在翻阅剧本…",
     "recall_history": "守秘人正在回想早前的事…",
     "set_flag": "守秘人正在推进剧情…",
+    "clarify_intent": "守秘人想先确认一下你的意思…",
     "clear_flag": "守秘人正在推进剧情…",
     # say / npc_act 不单列：它们之后紧接着往往就是正文，用通用措辞即可。
 }
@@ -469,6 +525,12 @@ def _build_kp_tool_executor(
     async def _h_dice_check(name, kv):
         if not kv.get("skill"):
             return kp_tools.ToolOutcome("参数缺失：skill 为必填。请带上技能名重试，或直接继续叙述。")
+        norm_notation = dice_runtime.normalize_dice_notation(kv.get("skill", ""))
+        if norm_notation:
+            return kp_tools.ToolOutcome(
+                f"「{kv['skill']}」是自定义骰式，不是技能或属性名。"
+                f"请改用 roll_dice(notation={norm_notation!r}, reason=...) 发起自定义掷骰，不要用 dice_check。"
+            )
         chunks, descs, pending, _succeeded = await _exec_dice_check(
             db, session_id, game_session, module, kv, player_char, teammates,
             scope=dice_scope, extra_prose=_current_prose(),
@@ -480,6 +542,24 @@ def _build_kp_tool_executor(
             )
         return kp_tools.ToolOutcome(
             KP_DICE_CONTINUATION_PROMPT.format(dice_results="\n".join(descs)), chunks=chunks,
+        )
+
+    async def _h_roll_dice(name, kv):
+        if not kv.get("notation"):
+            return kp_tools.ToolOutcome("参数缺失：notation 为必填（如 1d2、1d6）。请修正后重试。")
+        chunks, descs, pending, err = await _exec_roll_dice(
+            db, session_id, game_session, module, kv, player_char, teammates,
+            extra_prose=_current_prose(),
+        )
+        if err:
+            return kp_tools.ToolOutcome(err)
+        if pending:
+            return kp_tools.ToolOutcome(
+                "已向该玩家发出掷骰请求，等待其亲自掷骰。本轮叙述就此收束，不要复述前文环境，也不要预测点数。",
+                chunks=chunks, suspend=True,
+            )
+        return kp_tools.ToolOutcome(
+            KP_GENERIC_ROLL_CONTINUATION_PROMPT.format(dice_results="\n".join(descs)), chunks=chunks,
         )
 
     async def _h_opposed_check(name, kv):
@@ -614,7 +694,7 @@ def _build_kp_tool_executor(
         # 原生工具与文本指令（经适配层）都落到这里：同一套 movers 解析、移动裁定把关与执行语义。
         chunks, sid, note = await turn_effects.exec_tool_scene_change(
             db, session_id, game_session, module, kv.get("scene_id", "").strip(),
-            kv.get("movers", ""), player_char, teammates,
+            kv.get("movers", ""), player_char, teammates, evidence=kv.get("evidence", ""),
         )
         if sid:
             base = note or f"ok：场景已切换至 {_scene_name(module, sid)}"
@@ -746,6 +826,14 @@ def _build_kp_tool_executor(
         )
         return kp_tools.ToolOutcome(note, chunks=chunks)
 
+    async def _h_clarify_intent(name, kv):
+        chunks, note = _exec_clarify_intent(
+            db, session_id, game_session, module, kv, player_char,
+            extra_prose=_current_prose(),
+        )
+        # 挂起：本轮就此收束；编排层见到确认卡会跳过全部后置副作用（澄清不耗回合）。
+        return kp_tools.ToolOutcome(note, chunks=chunks, suspend=bool(chunks))
+
     async def _h_mark_seen(name, kv):
         # 纯记账，不出 chunk：玩家看不到台账，只会感到 KP 不再重复同一个发现桥段。
         note = _exec_mark_seen(
@@ -755,6 +843,7 @@ def _build_kp_tool_executor(
 
     handlers = {
         "dice_check": _h_dice_check,
+        "roll_dice": _h_roll_dice,
         "opposed_check": _h_opposed_check,
         "san_check": _h_san_check,
         "rule_lookup": _h_lookup,
@@ -775,6 +864,7 @@ def _build_kp_tool_executor(
         "mark_seen": _h_mark_seen,
         "set_mood": _h_set_mood,
         "beat": _h_beat,
+        "clarify_intent": _h_clarify_intent,
     }
 
     async def _h_plugin(tool, arguments: dict) -> kp_tools.ToolOutcome:
@@ -813,7 +903,11 @@ def _build_kp_tool_executor(
         norm_args, arg_error = kp_tools.validate_tool_arguments(spec.parameters, call.arguments)
         if arg_error:
             return kp_tools.ToolOutcome(f"工具 {name} 参数无效：{arg_error}请修正后重试，或直接继续叙述。")
-        kv = {k: str(v).strip() for k, v in norm_args.items() if v is not None}
+        kv = {
+            # 列表参数（clarify_intent.options）以 | 拼成字符串，与文本指令形态同构
+            k: "|".join(str(x) for x in v) if isinstance(v, list) else str(v).strip()
+            for k, v in norm_args.items() if v is not None
+        }
         handler = handlers.get(name)
         if handler is None:
             return kp_tools.ToolOutcome(
@@ -944,7 +1038,9 @@ async def _kp_agent_loop_body(
     checkpoint_sink=None, initial_used_tools=None,
 ) -> AsyncIterator[str]:
     tools = tools if tools is not None else kp_tools.openai_tool_schemas()
-    requires_check = bool(plan is not None and plan.requires_check)
+    # 只有硬约束检定（mandated：模组机制 / 线索门控 / 玩家点名 / 自定义骰 / 通行门槛）才降温并兜底
+    # 补挂；advisory 是快模型的软建议，完全尊重主 KP 的自主决策（改技能、改骰或免检直叙）。
+    requires_check = hard_requires_check(plan)
     temperature = _CHECK_TURN_TEMPERATURE if requires_check else 0.85
     messages = list(messages)  # loop 会往里回注消息，不污染调用方的列表
     did_check = False
@@ -1032,7 +1128,10 @@ async def _kp_agent_loop_body(
             synthetic = _tool_call_from_text(step_text)
             if synthetic is not None:
                 tool_calls = [synthetic]
-        if not tool_calls and requires_check and not did_check:
+        if (
+            not tool_calls and requires_check and not did_check
+            and not _kp_declined_named_check(plan, result[0])
+        ):
             # 裁定轮兜底：既没调工具也没写指令 → 确定性补掷计划指定的检定
             tool_calls = [_plan_check_call(plan)]
         if not tool_calls:
@@ -1079,8 +1178,9 @@ async def _kp_agent_loop_body(
 
         iterable = pairs if pairs is not None else ((tc, None) for tc in tool_calls)
         for tc, precomputed in iterable:
-            if tc.name in ("dice_check", "opposed_check"):
+            if tc.name in ("dice_check", "opposed_check", "roll_dice"):
                 did_check = True
+            _attach_condition_plan(tc, plan)
             outcome = precomputed if precomputed is not None else await execute_tool(tc)
             usage_tracker.record_tool_io(
                 name=tc.name, arguments=tc.arguments,

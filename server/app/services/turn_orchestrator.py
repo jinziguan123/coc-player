@@ -23,6 +23,8 @@ from app.ai.prompts.kp_system import (
     COMBAT_AFTERMATH_PROMPT,
     KP_DICE_CONTINUATION_PROMPT,
     KP_EPILOGUE_PROMPT,
+    KP_GENERIC_ROLL_CONTINUATION_PROMPT,
+    with_condition_plan,
 )
 from app.models.character import Character
 from app.models.module import Module
@@ -86,6 +88,7 @@ def _npc_dialogue_guard(db, session_id, game_session, module, llm, player_char):
 
 # 兼容既有调用与测试；协议的单一事实来源位于 command_protocol。
 DICE_CHECK_RE = command_protocol.DICE_CHECK_RE
+ROLL_DICE_RE = command_protocol.ROLL_DICE_RE
 OPPOSED_CHECK_RE = command_protocol.OPPOSED_CHECK_RE
 SAN_CHECK_RE = command_protocol.SAN_CHECK_RE
 HP_CHANGE_RE = command_protocol.HP_CHANGE_RE
@@ -234,9 +237,24 @@ def _spawn_housekeeping(session_id: str) -> None:
 
 
 async def _finish_generation(db: Session, session_id: str, llm) -> None:
-    """先广播完成，再异步启动收尾（收尾自取快模型，与本次叙事用的 llm 无关）。"""
+    """先广播完成，再异步启动收尾（收尾自取快模型，与本次叙事用的 llm 无关）。
+
+    本轮以澄清卡收束时不跑收尾：幕后推演会推进世界时间，而澄清不该耗回合。"""
     room_hub.broadcast(session_id, _make_chunk("done"))
+    if _clarify_pending(db, session_id):
+        return
     _spawn_housekeeping(session_id)
+
+
+def _clarify_pending(db: Session, session_id: str) -> bool:
+    """本轮是否以真歧义确认卡收束（turn_state 标记由 clarify_intent 执行器写入）。"""
+    if db is None:
+        return False
+    game_session = db.get(GameSession, session_id)
+    if game_session is None:
+        return False
+    db.refresh(game_session)
+    return bool((game_session.turn_state or {}).get(turn_effects.CLARIFY_PENDING_KEY))
 
 
 def _persist_narration(
@@ -324,6 +342,67 @@ def _record_clue_ledger_from_plan(
         on_first_clue=_maybe_clue_illustration,
     )
 
+def _prepare_pre_turn_plan(
+    db: Session, game_session: GameSession, plan: turn_planner.TurnPlan | None,
+) -> turn_planner.TurnPlan | None:
+    """拆分记账模式：事前计划去掉记账字段、接上上一轮记账器的导演建议（读一次即清）。"""
+    if plan is None or not turn_planner.split_bookkeeping_enabled():
+        return plan
+    ws = game_session.world_state or {}
+    turn_planner.strip_bookkeeping(plan, ws)
+    if "next_direction" in ws:
+        world_state.set_key(db, game_session, "next_direction", None)
+    return plan
+
+
+def _pre_turn_clue_view(plan: turn_planner.TurnPlan) -> turn_planner.TurnPlan:
+    """拆分记账模式下叙事前的线索记账只做「检定门控暂存」：真正揭示了什么由事后记账器登记。"""
+    if not turn_planner.split_bookkeeping_enabled():
+        return plan
+    return plan.model_copy(update={
+        "clue_policy": plan.clue_policy.model_copy(update={"reveal_level": "none"}),
+    })
+
+
+async def _post_turn_bookkeeping(
+    db: Session, session_id: str, game_session: GameSession, module: Module,
+    player_char: Character, teammates: list[Character] | None,
+    plan: turn_planner.TurnPlan | None, pre_gen_seq: int,
+) -> turn_planner.TurnPlan | None:
+    """叙事后结构化记账：基于本轮**已播出**的事实结算线索、物品、剧情标志、结局与下一轮节奏。
+
+    产出并回本轮计划，交给后置效果流水线（物品/伤害/标志）按既有幂等口径落地；
+    线索台账、结局与 next_direction 在这里直接登记。失败时原样返回计划（本轮漏记，不影响叙事）。
+    """
+    if plan is None or not turn_planner.split_bookkeeping_enabled():
+        return plan
+    if _clarify_issued_since(db, session_id, pre_gen_seq):
+        return plan     # 澄清挂起：本轮什么都没发生，不记账
+    db.refresh(game_session)
+    events = session_service.get_session_events(db, session_id)
+    messages = turn_planner.build_bookkeeper_messages(
+        game_session, module, player_char, events, pre_gen_seq, teammates=teammates, plan=plan,
+    )
+    t_book = time.monotonic()
+    with agent_trace.span("planner", "叙事后记账", session_id=session_id, db=db):
+        book = await turn_planner.run_post_turn_bookkeeper(get_fast_llm(), messages)
+    logger.info("耗时|叙事后记账 %.1fs session=%s", time.monotonic() - t_book, session_id)
+    if book is None:
+        return plan
+    # 线索只认模组里真有的 id：记账器编出来的一律丢弃，别让台账混进幻觉条目
+    known_ids = {str(c.get("id") or "") for c in (module.clues or []) if isinstance(c, dict)}
+    book.revealed_clue_ids = [cid for cid in book.revealed_clue_ids if cid in known_ids]
+    merged = turn_planner.merge_bookkeeping(plan, book)
+    planned_effects.enforce_plan_item_locations(merged, module, game_session.current_scene_id)
+    plot_progress.sanitize_plan_flags(merged, module, entity_state.active_flags(game_session))
+    _record_clue_ledger_from_plan(
+        db, game_session, merged, events, player_char, teammates, module=module,
+    )
+    _settle_plan_ending(db, session_id, game_session, module, merged)
+    world_state.set_key(db, game_session, "next_direction", merged.direction.model_dump())
+    return merged
+
+
 # DICE_CHECK 升级为键值解析（参数顺序无关）：skill=必填；difficulty/char/chars/visibility 选填。
 # char=对谁投（空/主角=主角，队友名，NPC 名）；visibility=open|blind（blind=暗投/暗骰，结果只给 KP）。
 # KP 有时（尤其多人回合）不发 [DICE_CHECK]、而是把「X 检定（normal）：困难成功 (10 ≤ 60)」这类
@@ -410,8 +489,14 @@ async def _run_narration_stage(
     stream, result: NarrationResult, *, plan=None, events=None,
     event_order=None, base_seq=0, party_names=None, turn_inputs="",
     location_guard="", listeners=None, group=None, hold=False, after_generate=None,
+    hold_roll: bool | None = None,
 ):
-    """所有入口共用校验、持久化、重排和 NPC 记忆处理；兼容注入点在编排层保留。"""
+    """所有入口共用校验、持久化、重排和 NPC 记忆处理；兼容注入点在编排层保留。
+
+    ``hold_roll``：缓冲是否出于「待投骰」（缺省同 ``hold``）。只为澄清缓冲时，KP 没挂澄清卡
+    就原样放出旁白——缓冲只是为了在挂卡时丢掉抢跑的推进旁白。"""
+    if hold_roll is None:
+        hold_roll = hold
     order = event_order if event_order is not None else []
     options = agent_settings.current()
     # 高风险回合（本轮有明确不可泄露的内容，或玩家输入触发提示词注入信号）：
@@ -451,6 +536,11 @@ async def _run_narration_stage(
             _reorder_turn_events(db, session_id, event_order, base_seq)
 
     def keep_narration(res) -> bool:
+        if _clarify_issued_since(db, session_id, base_seq):
+            # 确认卡前最多留一句承接；推进剧情的长旁白在玩家回答前一律不放出。
+            return len((res[0] or "").strip()) <= _CHECK_REQUEST_LEAD_MAX_CHARS
+        if not hold_roll:
+            return True
         if _check_resolved_since(db, session_id, base_seq):
             return True
         return _check_request_narration_keep(res)
@@ -515,10 +605,13 @@ async def _run_generation(
             plan, module, game_session.current_scene_id,
         )
         plot_progress.sanitize_plan_flags(plan, module, entity_state.active_flags(game_session))
+        turn_planner.normalize_check_authority(plan, module, game_session)
+        plan = _prepare_pre_turn_plan(db, game_session, plan)
         # 世界记忆钩子 a：本轮裁定要揭示线索 → 写入线索台账（纯确定性，零额外 LLM 调用）
         if plan is not None:
             _record_clue_ledger_from_plan(
-                db, game_session, plan, events, player_char, teammates, module=module,
+                db, game_session, _pre_turn_clue_view(plan), events, player_char, teammates,
+                module=module,
             )
             _settle_plan_ending(db, session_id, game_session, module, plan)
 
@@ -531,7 +624,9 @@ async def _run_generation(
     # 下面的分头分组、NPC 在场与 KP 上下文都以新位置为准，不会叙事还在旧场景、最后才换地图。
     # 需检定的暂存到骰子落地；商量/条件句/走近/去向不明/受阻只给 KP 一句裁定说明，不动人。
     move_note = ""
-    if plan is not None and events:
+    # 规划器标了真歧义（如两扇未探索的门、玩家只说「推门进去」）→ 叙事前不替玩家落位，
+    # 交主 KP 决定是澄清还是按上下文推进（推进时 scene_change 仍经 tool_guard 校验）。
+    if plan is not None and events and not plan.intent.is_ambiguous:
         move_chunks, move_note = movement.adjudicate_plan(
             db, session_id, game_session, module, player_char, teammates, plan,
             pre_gen_seq=pre_gen_seq,
@@ -632,17 +727,24 @@ async def _run_generation(
         pause_sink=_tool_loop_pause_sink(db, session_id),
         checkpoint_sink=lambda cp: turn_state_service.save_tool_loop_checkpoint(db, session_id, cp),
     )
+    hold_roll = bool(plan is not None and plan.requires_check and plan.check.notation.strip())
+    # 真歧义轮先缓冲：KP 若挂澄清卡，抢跑的推进旁白在放出前就被丢弃（见 keep_narration）。
+    hold_clarify = bool(plan is not None and plan.intent.is_ambiguous)
     await _run_narration_stage(
         db, session_id, game_session, module, player_char, teammates, llm, stream, result,
         plan=plan, events=events, event_order=event_order, base_seq=base_seq,
         party_names=party_names, turn_inputs=turn_inputs,
         location_guard=location_guard + move_note,
+        hold=hold_roll or hold_clarify, hold_roll=hold_roll,
         after_generate=lambda: _record_turn_usage(
             db, game_session, llm, events, messages,
             tools=tools, calibration_usage=usage_probe.get("first"),
         ),
     )
 
+    plan = await _post_turn_bookkeeping(
+        db, session_id, game_session, module, player_char, teammates, plan, pre_gen_seq,
+    )
     await _run_post_effects(
         db, session_id, game_session, module, player_char, teammates, llm,
         allowed=turn_pipeline.TurnSpec.for_entry("regular").effects, plan=plan,
@@ -698,6 +800,13 @@ async def _run_post_effects(
         async for chunk in gen:
             emit(chunk)
 
+    # 澄清不耗回合：KP 挂出真歧义确认卡时，本轮一切后置副作用（开战、切场景、进场检定、SAN、
+    # 物品、剧情标志、叙事记账）全部跳过，等玩家回答后的下一轮再按明确的意图结算。
+    clarify_flag = (getattr(game_session, "turn_state", None) or {}).get(turn_effects.CLARIFY_PENDING_KEY)
+    if clarify_flag and _clarify_issued_since(db, session_id, pre_gen_seq):
+        logger.info("本轮以澄清卡收束，跳过全部后置效果: session=%s", session_id)
+        return
+
     if "planned_combat" in allowed:
         await drain(_ensure_planned_combat(
             db, session_id, game_session, module, player_char, teammates, llm, plan,
@@ -723,6 +832,14 @@ async def _run_post_effects(
             "回合已挂起（待投检定=%s 新开战=%s），跳过部分后置守卫: session=%s",
             hung_check, combat_started, session_id,
         )
+
+    # 软建议检定被主 KP 覆写为免检（本轮根本没发检定）→ 后置守卫按「无需检定」结算：
+    # 收获直接入库、场景/SAN 不再等一颗永远不会来的骰子。
+    if (
+        plan is not None and plan.requires_check and plan.check.authority == "advisory"
+        and not turn_context.any_check_since(db, session_id, pre_gen_seq)
+    ):
+        plan = plan.model_copy(update={"requires_check": False})
 
     def gated() -> bool:
         return hung_check and bool(plan and plan.requires_check)
@@ -834,7 +951,7 @@ async def _apply_coordinator_intents(
             chunks, _sid, note = await turn_effects.exec_tool_scene_change(
                 db, session_id, game_session, module, intent.args.get("scene_id", ""),
                 intent.args.get("movers", ""), player_char, teammates,
-                scope_ids=set(intent.scope.actor_ids),
+                scope_ids=set(intent.scope.actor_ids), evidence=intent.args.get("evidence", ""),
             )
             for chunk in chunks:
                 room_hub.broadcast(session_id, chunk)
@@ -968,6 +1085,7 @@ async def _run_split_narrations_tool_loop(
             pause_sink=_tool_loop_pause_sink(db, session_id, group=label),
             checkpoint_sink=lambda cp: turn_state_service.save_tool_loop_checkpoint(db, session_id, cp),
         )
+        hold_roll = bool(plan is not None and plan.requires_check and plan.check.notation.strip())
         await _run_narration_stage(
             db, session_id, game_session, module, player_char, teammates, llm, stream, result,
             plan=plan, events=events, turn_inputs=turn_inputs, party_names=party_names,
@@ -975,6 +1093,7 @@ async def _run_split_narrations_tool_loop(
             location_guard=(
                 location_guard if player_char.name in (grp.get("members") or []) else ""
             ) + move_note,
+            hold=hold_roll,
         )
 
     await _apply_coordinator_intents(
@@ -1018,6 +1137,9 @@ async def _run_split_generation(
         llm, rules_enabled, matcher_npcs, groups,
         plan=plan, blind_message=blind_message, rule_excerpts=rule_excerpts,
         location_guard=location_guard, move_note=move_note,
+    )
+    plan = await _post_turn_bookkeeping(
+        db, session_id, game_session, module, player_char, teammates, plan, pre_gen_seq,
     )
     await _run_post_effects(
         db, session_id, game_session, module, player_char, teammates, llm,
@@ -1147,8 +1269,10 @@ async def run_chat_generation(session_id: str) -> None:
         turn_state_service.clear_tool_loop_checkpoint(db, session_id)
 
         # 一阵疯狂计时：本回合开始给在场角色的临时疯狂发作各减 1 回合，到期自动解除并广播恢复。
-        for chunk in _tick_madness_recovery(db, session_id, [player_char, *party_others]):
-            room_hub.broadcast(session_id, chunk)
+        # 上一轮以澄清卡收束（玩家此刻是在回答确认问题）→ 不再推进一次计时：澄清不耗回合。
+        if not turn_effects.consume_clarify_pending(db, game_session):
+            for chunk in _tick_madness_recovery(db, session_id, [player_char, *party_others]):
+                room_hub.broadcast(session_id, chunk)
 
         # 取本轮玩家文本（意图分诊已并入 planner 的 player_check_request 字段，
         # 不再单独跑一次分诊 LLM 调用——省一段串行延迟）。
@@ -1226,44 +1350,23 @@ async def run_chat_generation(session_id: str) -> None:
                 plan, module, game_session.current_scene_id,
             )
             plot_progress.sanitize_plan_flags(plan, module, entity_state.active_flags(game_session))
+            turn_planner.normalize_check_authority(plan, module, game_session)
+            plan = _prepare_pre_turn_plan(db, game_session, plan)
             logger.info(
                 "耗时|planner（队友后） %.1fs（%s）session=%s",
                 time.monotonic() - t_plan, usage_tracker.fmt(usage_tracker.delta(u_plan)), session_id,
             )
             if plan is not None:
                 _record_clue_ledger_from_plan(
-                    db, game_session, plan, events, player_char, party_others,
+                    db, game_session, _pre_turn_clue_view(plan), events, player_char, party_others,
                     module=module,
                 )
                 _settle_plan_ending(db, session_id, game_session, module, plan)
 
-        # 玩家直接打字申请检定：planner 从自由文本里识别出来后，仍走确定性检定裁定。
-        # 此时队友已经行动过，所以不再重复跑队友；战斗宣言不走此路。
-        requested_skill = (stashed_check or (plan.player_check_request if plan else "")).strip()
-        if (
-            requested_skill and player_text
-            and not _looks_like_combat_declaration(player_text)
-            and not (plan and plan.combat.should_start)
-        ):
-            # 计划不能整份丢弃：叙事前效果先落（门控收获暂存，线索已在上面暂存）；
-            # 场景/SAN/标志依赖检定结果，留给投骰后的续写裁定，这里不提前执行。
-            await _run_pre_effects(
-                db, session_id, game_session, player_char, party_others,
-                allowed=turn_pipeline.TurnSpec.for_entry("check_request").pre_effects,
-                plan=plan, requested_skill=requested_skill, module=module,
-            )
-            await _run_kp_turn(
-                db, session_id, game_session, module, player_char, party_others,
-                CHECK_REQUEST_PROMPT.format(
-                    actor=acting.name, skill=requested_skill, intent=player_text,
-                ),
-                requested_check=(acting, requested_skill),
-                focus_member=acting.name,
-                split_aware=True,
-                then_team_turn=None,
-            )
-            return
-
+        # 聊天框自由文本一律进主 KP Loop，绝不半路劫持：玩家在文本里点名申请的技能
+        # （plan.player_check_request）已由 normalize_check_authority 并入 plan.check 作硬约束，
+        # 整份计划与复合行动（「我用侦查看抽屉，顺便问管家钥匙在哪」）原样保留。
+        # 只有技能页显式点出的 stashed_check 才走上面的 CHECK_REQUEST_PROMPT 捷径。
         generation_plan = plan
 
         t_kp = time.monotonic(); u_kp = usage_tracker.snapshot()
@@ -1276,12 +1379,17 @@ async def run_chat_generation(session_id: str) -> None:
             time.monotonic() - t_kp, usage_tracker.fmt(usage_tracker.delta(u_kp)), session_id,
         )
         # 叙事之后再判「玩家说了要去、但人没动」：位置可能已被本轮的 [SCENE_CHANGE] 改掉，
-        # 先判会对着旧位置问一句「要不要去你已经到了的地方」。
+        # 先判会对着旧位置问一句「要不要去你已经到了的地方」。若本轮刚挂了待投骰（如 1d2 选路），
+        # 等骰子落地再决定去向，不提前弹「要不要去」卡片。
         db.refresh(game_session)
-        for chunk in _spoken_travel_intent(
-            db, session_id, game_session, module, player_text,
+        if not (
+            (game_session.turn_state or {}).get("pending_checks")
+            or _clarify_pending(db, session_id)
         ):
-            room_hub.broadcast(session_id, chunk)
+            for chunk in _spoken_travel_intent(
+                db, session_id, game_session, module, player_text,
+            ):
+                room_hub.broadcast(session_id, chunk)
         # 对账用：各环节之和应约等于总时长，对不上说明还有没埋点的环节在吃时间。
         turn_usage = usage_tracker.snapshot()
         logger.info(
@@ -1361,8 +1469,16 @@ def _location_intent_guard_for_target(
     db, session_id: str, game_session, module, player_char: Character,
     target: str, plan: turn_planner.TurnPlan | None,
 ) -> str:
-    """按已检测到的目标场景生成位置硬约束；无目标/已移动/不可达则返回空串。"""
+    """按已检测到的目标场景生成位置硬约束；无目标/已移动/不可达则返回空串。
+
+    只对「说话 / 提问 / 商量」生效：意图帧判为行动或条件计划、且移动提案里没有商量口吻时，
+    玩家文本里碰巧出现某个已知场景词（「我们回头可能去地下室，但我现在先下楼梯」）不再一律
+    清空 scene_change 并注入最高优先级禁令——移动由主 KP 依完整上下文裁决，仍经 tool_guard 把关。"""
     if not target:
+        return ""
+    if plan is not None and plan.intent.mode in ("action", "conditional_plan") and not any(
+        m.stance == "discuss" for m in plan.scene_policy.moves
+    ):
         return ""
     if target == session_service.get_char_location(game_session, player_char.id):
         return ""
@@ -1460,12 +1576,21 @@ def _check_request_narration_keep(res: list) -> bool:
     has_directive = bool(
         command_protocol.DICE_CHECK_RE.search(res[1] or "")
         or command_protocol.OPPOSED_CHECK_RE.search(res[1] or "")
+        or command_protocol.ROLL_DICE_RE.search(res[1] or "")
     )
     logger.info(
         "申请检定轮丢弃了 %d 字旁白（%s指令）：骰子未定先写揣测，既泄结果又与续写重复",
         len(narration), "带" if has_directive else "无",
     )
     return False
+
+
+def _clarify_issued_since(db: Session, session_id: str, pre_gen_seq: int) -> bool:
+    """本次生成里 KP 是否挂出了真歧义确认卡。"""
+    return any(
+        (ev.sequence_num or 0) > pre_gen_seq and (ev.metadata_ or {}).get("clarify_intent")
+        for ev in session_service.get_session_events(db, session_id)
+    )
 
 
 def _check_resolved_since(db: Session, session_id: str, pre_gen_seq: int) -> bool:
@@ -1639,6 +1764,8 @@ async def _run_kp_turn(
             rules_lookup_enabled=rules_on,
             rule_excerpts=_rule_excerpts_for_planner(db, module, post_events, game_session),
             rule_options_block=rule_options_service.context_block(db, game_session),
+            # 叙事后判理智/反噬：本就是事后结算，要完整说明（含 mishap），不走事前精简版
+            pre_turn_only=False,
         )
         with agent_trace.span("planner", "判理智/反噬（叙事后）", session_id=session_id, db=db):
             plan = await turn_planner.run_turn_planner(get_fast_llm(), plan_messages)
@@ -1715,7 +1842,7 @@ async def _run_kp_turn(
         requested_check=requested_fallback if requested_check is not None else None,
     )
 
-    if then_team_turn:
+    if then_team_turn and not _clarify_issued_since(db, session_id, pre_gen_seq):
         db.refresh(game_session)  # 叙事里可能有 [SCENE_CHANGE]/[MOVE] 改了位置，重取再判分头
         async for chunk in _run_team_turn(
             db, session_id, game_session, module, player_char, then_team_turn, get_llm(),
@@ -1922,6 +2049,89 @@ async def _run_roll_generation(session_id: str, check_id: str, proxy: bool = Fal
                 KP_DICE_CONTINUATION_PROMPT.format(dice_results=desc),
                 focus_member=target_char.name,
                 split_aware=True,
+            )
+            return
+
+        if check.get("kind") == "generic_roll":
+            rs = rule_options_service.ruleset(db, game_session)
+            notation = (
+                dice_runtime.normalize_dice_notation(
+                    str(check.get("notation") or check.get("skill") or ""),
+                )
+                or "1d6"
+            )
+            reason = str(check.get("reason") or "").strip()
+            char_id = str(check.get("char_id") or "") or None
+            target_char = db.get(Character, char_id) if char_id else None
+            disp_name = (
+                target_char.name
+                if target_char is not None
+                else str(check.get("actor_name") or player_char.name)
+            )
+            shown_name = npc_identity.build_masker(db, session_id, module)(disp_name)
+            roll_res = rs.dice.roll(notation)
+            rolls_text = "、".join(str(value) for value in roll_res.rolls)
+            expr = f"[{rolls_text}]"
+            if roll_res.modifier:
+                expr += f" {roll_res.modifier:+d}"
+            expr += f" = {roll_res.total}"
+            reason_suffix = f"（{reason}）" if reason else ""
+            dice_content = f"{shown_name}｜掷骰 {notation}{reason_suffix}：{expr}"
+            if proxy:
+                dice_content = f"KP 代投｜{dice_content}"
+            dice_meta = {
+                "generic_roll": True,
+                "notation": notation,
+                "rolls": list(roll_res.rolls),
+                "modifier": roll_res.modifier,
+                "total": roll_res.total,
+                "reason": reason,
+                "actor": shown_name,
+                "dice": _pool_dice_detail(roll_res),
+            }
+            with effect_channel.transaction(db):
+                if session_service.pop_pending_check(db, session_id, check_id, commit=False) is None:
+                    room_hub.broadcast(session_id, _make_chunk("done"))
+                    return
+                ev = session_service.add_event(
+                    db, session_id, "dice", dice_content, actor_name="系统", metadata=dice_meta,
+                    commit=False,
+                )
+            room_hub.broadcast(
+                session_id,
+                _make_chunk("dice", dice_content, metadata=dice_meta, event_id=ev.id),
+            )
+            await _drain_housekeeping(session_id)
+            db.expire_all()
+            game_session = db.get(GameSession, session_id)
+            # 点数落地：释放本轮 conditional 移动拦截，让 KP 可直接兑现玩家的「丢到 1 就往大路走」分支。
+            movement.release_conditional_moves(db, game_session, char_id)
+            desc = f"{disp_name} 掷骰 {notation}{reason_suffix}：{expr}"
+            if game_session.kp_mode == "human":
+                room_hub.broadcast(
+                    session_id,
+                    _make_chunk(
+                        "kp_roll_ready",
+                        "自定义掷骰已结算，等待真人 KP 推进剧情",
+                        metadata={"description": desc},
+                    ),
+                )
+                room_hub.broadcast(session_id, _make_chunk("done"))
+                return
+            await _run_kp_turn(
+                db,
+                session_id,
+                game_session,
+                module,
+                player_char,
+                party_others,
+                with_condition_plan(
+                    KP_GENERIC_ROLL_CONTINUATION_PROMPT.format(dice_results=desc),
+                    str(check.get("condition_plan") or ""),
+                ),
+                focus_member=disp_name,
+                split_aware=True,
+                sanity_guard=True,
             )
             return
 
@@ -2322,10 +2532,15 @@ async def _settle_rolled_check(
     # 恐怖多在**检定成功**时才被揭示（看清那具尸体…）；仅成功时才在叙事后补跑 planner
     # 判理智（失败不多花这次调用）。失败若也揭示了恐怖，仍可由 KP 自发 [SAN_CHECK] 兜底。
     # 大失败则可能有**身体反噬**（踢燃烧瓶被烧等）→ 开 mishap 守卫，叙事后据 planner 确定性扣血。
+    # 玩家事先声明的条件方案（「如果侦查没发现陷阱我就走进拱门」）：检定落地即释放该角色本轮的
+    # conditional 移动拦截，并把方案回灌续写，让 KP 直接按分支推进而不是再问一遍。
+    condition_plan = str(check.get("condition_plan") or "").strip()
+    if condition_plan:
+        movement.release_conditional_moves(db, game_session, str(check.get("char_id") or "") or None)
     t_kp = time.monotonic(); u_kp = usage_tracker.snapshot()
     await _run_kp_turn(
         db, session_id, game_session, module, player_char, party_others,
-        KP_DICE_CONTINUATION_PROMPT.format(dice_results=desc),
+        with_condition_plan(KP_DICE_CONTINUATION_PROMPT.format(dice_results=desc), condition_plan),
         sanity_guard=succeeded,
         mishap_guard=fumbled,
         focus_member=disp_name,

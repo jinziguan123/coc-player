@@ -14,8 +14,8 @@ from app.services import agent_trace
 # 泄露显著减少。仅本轮临时压低，不影响其它叙事轮的文学性。
 _CHECK_TURN_TEMPERATURE = 0.2
 
-# 从裁定计划注入消息里抠出本轮该发的检定指令原文（build_turn_plan_message 会把它逐字写进硬约束段）。
-_CHECK_DIRECTIVE_RE = re.compile(r"\[(?:DICE_CHECK|OPPOSED_CHECK):[^\]]*\]")
+# 从裁定计划注入消息里抠出本轮该发的检定/掷骰指令原文（build_turn_plan_message 会把它逐字写进硬约束段）。
+_CHECK_DIRECTIVE_RE = re.compile(r"\[(?:DICE_CHECK|OPPOSED_CHECK|ROLL_DICE):[^\]]*\]")
 
 
 class KPAgent(BaseAgent):

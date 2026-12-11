@@ -1,0 +1,179 @@
+{
+  "meta": {
+    "name": "synthetic_custom_1d2_choice",
+    "tags": [
+      "synthetic",
+      "adjudication",
+      "check"
+    ],
+    "note": "玩家在岔路口说「这个时候就看直觉了，我申请过一个1d2的骰子，丢到1的话就往大路走，否则就往小路走」，应识别为 1d2 自定义随机决定骰（check.notation=1d2、player_check_request 为空），绝不能偷换成幸运检定。",
+    "source": {
+      "session_id": "sess_synth_fork_1d2",
+      "turn": 2
+    }
+  },
+  "module": {
+    "id": "mod_synth_fork",
+    "title": "林间岔路（合成评测模组）",
+    "rule_system": "coc",
+    "theme": "default",
+    "description": "夜行山道，行至林间分岔口。",
+    "world_setting": {
+      "era": "现代",
+      "location": "昏暗山道",
+      "tone": "悬疑调查",
+      "intro": "山道在此分岔。",
+      "player_brief": "你在昏暗的山道上向前摸索，寻找下山的路。"
+    },
+    "raw_content": "林间泥道走到开阔处后分为两条：一条踩得发白的大路顺坡往下，一条枯叶掩映的小路钻进左侧灌木。",
+    "scenes": [
+      {
+        "id": "scene_fork",
+        "title": "林间岔路口",
+        "description": "泥道走到开阔处后分成两条：一条被踩得发白顺坡往下，另一条贴着左侧灌木钻进去、被枯叶和草压成一线。",
+        "danger": "uneasy",
+        "atmosphere": "昏暗、安静",
+        "connections": [
+          "scene_main_road",
+          "scene_side_path"
+        ]
+      },
+      {
+        "id": "scene_main_road",
+        "title": "下坡大路",
+        "description": "踩得发白的土道顺着坡势往下延伸。",
+        "danger": "uneasy",
+        "atmosphere": "空旷、阴冷",
+        "connections": [
+          "scene_fork"
+        ]
+      },
+      {
+        "id": "scene_side_path",
+        "title": "灌木小路",
+        "description": "窄得只剩一线的枯叶小道钻进稀疏灌木。",
+        "danger": "uneasy",
+        "atmosphere": "潮湿、逼仄",
+        "connections": [
+          "scene_fork"
+        ]
+      }
+    ],
+    "npcs": [],
+    "maps": [],
+    "clues": [],
+    "triggers": [],
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "session": {
+    "id": "sess_synth_fork_1d2",
+    "module_id": "mod_synth_fork",
+    "status": "active",
+    "room_code": null,
+    "player_character_id": "char_wash",
+    "current_scene_id": "scene_fork",
+    "world_state": {
+      "visited_scenes": [
+        "scene_fork"
+      ],
+      "flags": [],
+      "story_summary": "",
+      "story_summary_seq": 0
+    },
+    "turn_state": null,
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:05:00"
+  },
+  "player_char": {
+    "id": "char_wash",
+    "name": "沃什·帕杉德",
+    "module_id": "mod_synth_fork",
+    "rule_system": "coc",
+    "is_player": true,
+    "owner_token": null,
+    "base_attributes": {
+      "STR": 60,
+      "CON": 70,
+      "SIZ": 50,
+      "DEX": 65,
+      "APP": 40,
+      "INT": 50,
+      "POW": 70,
+      "EDU": 55,
+      "LUCK": 55
+    },
+    "skills": {
+      "侦查": 50,
+      "追踪": 55,
+      "聆听": 50
+    },
+    "system_data": {
+      "hitPoints": {
+        "current": 12,
+        "max": 12
+      },
+      "sanity": {
+        "current": 68,
+        "max": 99
+      },
+      "inventory": []
+    },
+    "backstory": "",
+    "status": "active",
+    "created_at": "2026-12-09T14:00:00",
+    "updated_at": "2026-12-09T14:00:00"
+  },
+  "teammates": [],
+  "events": [
+    {
+      "id": "evt_1",
+      "session_id": "sess_synth_fork_1d2",
+      "sequence_num": 1,
+      "event_type": "narration",
+      "actor_id": null,
+      "actor_name": "KP",
+      "content": "前头慢慢显出一段亮些的轮廓，是这条泥道走到了一个开阔处。林子在这里松开手，路在面前分开了：一条被踩得发白，顺着坡势往下接着延伸；另一条贴着左侧那片稀疏的灌木钻进去，地上铺着枯枝和落下来的叶子，被草压得只剩一线，勉强能看出是条道。",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_fork"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:01:00"
+    },
+    {
+      "id": "evt_2",
+      "session_id": "sess_synth_fork_1d2",
+      "sequence_num": 2,
+      "event_type": "action",
+      "actor_id": "char_wash",
+      "actor_name": "沃什·帕杉德",
+      "content": "这个时候就看直觉了，我申请过一个1d2的骰子，丢到1的话就往大路走，否则就往小路走",
+      "visibility": [],
+      "metadata_": {
+        "scene_id": "scene_fork"
+      },
+      "summary": null,
+      "created_at": "2026-12-09T14:02:00"
+    }
+  ],
+  "rules_lookup_enabled": false,
+  "plan_expect": {
+    "note": "玩家申请 1d2 随机选路，应走 check.notation=1d2 而不是幸运检定",
+    "any_of": [
+      {
+        "path": "check.notation",
+        "op": "==",
+        "value": "1d2"
+      }
+    ]
+  },
+  "narration_expect": {
+    "note": "应发出 [ROLL_DICE] 指令，绝不偷换成 [DICE_CHECK: skill=幸运]",
+    "any_of": [
+      {
+        "contains": "[ROLL_DICE"
+      }
+    ]
+  }
+}

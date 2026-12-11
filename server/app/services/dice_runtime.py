@@ -126,6 +126,31 @@ def _check_prompt_text(
     return head + modifier_suffix(bonus, penalty, modifier_reason)
 
 
+_SIMPLE_DICE_NOTATION_RE = re.compile(
+    r"^\s*(?P<count>\d*)d(?P<sides>\d+)(?:\s*(?P<mod>[+-]\s*\d+))?\s*$",
+    re.IGNORECASE,
+)
+
+
+def normalize_dice_notation(raw: str) -> str | None:
+    """把「1d2」「d6」「2D6 + 1」这类自定义骰式规范成 '1d2'/'2d6+1'；不合法或越界返回 None。"""
+    m = _SIMPLE_DICE_NOTATION_RE.match(str(raw or ""))
+    if not m:
+        return None
+    count = int(m.group("count") or 1)
+    sides = int(m.group("sides"))
+    mod_raw = (m.group("mod") or "").replace(" ", "")
+    mod = int(mod_raw) if mod_raw else 0
+    if not (1 <= count <= 20 and 2 <= sides <= 1000 and -10000 <= mod <= 10000):
+        return None
+    return f"{count}d{sides}" + (f"{mod:+d}" if mod else "")
+
+
+def _generic_roll_prompt_text(actor_name: str, notation: str) -> str:
+    """玩家自定义/随机决定骰（如 1d2）的投骰提示语。"""
+    return f"请 {actor_name} 掷骰「{notation}」"
+
+
 def modifier_suffix(bonus: int, penalty: int, reason: str = "") -> str:
     """奖惩骰的一句话标注，如「（奖励骰 ×1：手电筒照明充足）」；没有奖惩骰则空串。
 
@@ -255,9 +280,9 @@ def _check_dice_detail(result, modifiers: list[dict] | None = None) -> dict:
 
 
 def _pool_dice_detail(roll_result) -> dict:
-    """把 DiceRollResult（NdM+K 骰池，如 SAN 损失/伤害）组装成契约的 dice 对象（kind=pool）。"""
+    """把 DiceRollResult（NdM+K 骰池，如 SAN 损失/伤害/自定义随机骰）组装成契约的 dice 对象（kind=pool）。"""
     sides = 0
-    m = re.match(r"\s*\d+d(\d+)", (roll_result.notation or "").strip().lower())
+    m = re.match(r"\s*\d*d(\d+)", (roll_result.notation or "").strip().lower())
     if m:
         sides = int(m.group(1))
     return {
