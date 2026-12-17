@@ -781,6 +781,22 @@ def _events_to_messages(
     return _events_to_messages_indexed(events, primary_char_id, party_char_ids)[0]
 
 
+# 能转成对话消息的事件类型（见 _events_to_messages_indexed）。system/ooc（背景导语卡、
+# 「抵达某地」提示、生成中断提示等）不进对话，不算「剧情已开始」。
+STORY_EVENT_TYPES = frozenset({"narration", "dice", "dialogue", "action"})
+
+
+def has_story_events(events: list[EventLog] | None) -> bool:
+    """事件流里是否已有剧情事件；没有就仍处于开场。
+
+    不能用 ``not events`` 判断开场：开场前就会落库系统事件（模组导语、抵达场景），开场生成
+    失败还会再落一条中断提示。那样会把开场误判成「已有历史」，而历史又全被过滤掉，最终发给
+    模型的只有 system 消息——Gemini 直接 400（contents is not specified），且每次失败再添
+    一条中断提示，永远回不到开场分支。
+    """
+    return any(e.event_type in STORY_EVENT_TYPES for e in events or ())
+
+
 def _events_to_messages_indexed(
     events: list[EventLog],
     primary_char_id: str | None = None,
@@ -1096,7 +1112,7 @@ def _collect_kp_facts(
 
     # 开场隔离：开场（无历史事件）时只给起始场景的 NPC、剥掉 secrets，线索完全不给——
     # 防止 KP 拿"待发现"的尸体/笔记/线索现编进开场白。游戏开始后恢复完整资料。
-    is_opening = not events
+    is_opening = not has_story_events(events)
     clues_for_ledger: list[dict] = []
     if is_opening:
         npcs_info = _compact_npcs(
@@ -1690,7 +1706,7 @@ def _assemble_kp_messages(
     }]
     snapshot = sys_blocks[2] if volatile_tail else ""
 
-    if not events:
+    if facts.is_opening:
         ws = module.world_setting or {}
 
         # 开场（形式 A）：世界观导入 → 角色亮相 → 踏入起始场景，揉成一段连贯自然的开场白。

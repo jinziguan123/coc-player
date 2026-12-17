@@ -157,6 +157,24 @@ def http_error_detail(error: httpx.HTTPStatusError) -> str:
     return body[:500]
 
 
+# 兜底用的最小用户回合：只在上游组装出「全是 system」的消息时补上，见 ensure_conversation_turn。
+FALLBACK_USER_TURN = "（请按以上指示作答。）"
+
+
+def ensure_conversation_turn(messages: list[dict]) -> list[dict]:
+    """保证消息里至少有一条非 system 消息，返回（可能补了一条 user 的）新列表。
+
+    Gemini 的 OpenAI 兼容端会把 system 全挪进 systemInstruction，剩下的 contents 为空就
+    400（contents is not specified）；Anthropic 的 messages 也不能为空。DeepSeek/OpenAI
+    虽然接受纯 system，但这种请求几乎总是上游组装漏了对话——所以这里不报错、只告警并补
+    一条中性的 user 回合，让各家行为一致，同时把问题留在日志里。
+    """
+    if any(m.get("role") != "system" for m in messages):
+        return messages
+    logger.warning("请求只含 system 消息（%d 条），已补一条 user 回合；上游上下文组装可能有漏", len(messages))
+    return [*messages, {"role": "user", "content": FALLBACK_USER_TURN}]
+
+
 def strip_provider_keys(messages: list[dict]) -> list[dict]:
     """剔除消息上的进程内元数据键，返回可直接序列化发给服务端的消息列表。
 

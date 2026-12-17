@@ -20,6 +20,7 @@ from app.ai.provider import (
     ToolCall,
     clean_headers,
     endpoint_is_down as _endpoint_is_down,
+    ensure_conversation_turn,
     get_shared_http_client,
     http_error_detail as _http_error_detail,
     is_retryable_status,
@@ -200,7 +201,7 @@ class OpenAICompatProvider(LLMProvider):
         # 对外仍是「给完整结果」的语义。stream_options.include_usage 让流式收尾块带真实 usage。
         payload: dict = {
             "model": self.model,
-            "messages": strip_provider_keys(messages),
+            "messages": ensure_conversation_turn(strip_provider_keys(messages)),
             "temperature": temperature,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -429,7 +430,7 @@ class OpenAICompatProvider(LLMProvider):
         call_budget.reserve()
         payload: dict = {
             "model": self.model,
-            "messages": strip_provider_keys(messages),
+            "messages": ensure_conversation_turn(strip_provider_keys(messages)),
             "temperature": temperature,
             "stream": True,
             "stream_options": {"include_usage": True},   # 收尾块附真实 usage
@@ -498,7 +499,7 @@ class OpenAICompatProvider(LLMProvider):
         call_budget.reserve()
         payload: dict = {
             "model": self.model,
-            "messages": strip_provider_keys(messages),
+            "messages": ensure_conversation_turn(strip_provider_keys(messages)),
             "temperature": temperature,
             "stream": True,
             "stream_options": {"include_usage": True},   # 收尾块附真实 usage

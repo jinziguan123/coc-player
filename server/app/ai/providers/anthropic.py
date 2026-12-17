@@ -21,6 +21,7 @@ from app.ai.provider import (
     ToolCall,
     clean_headers,
     endpoint_is_down,
+    ensure_conversation_turn,
     get_shared_http_client,
     http_error_detail,
     is_retryable_status,
@@ -229,6 +230,8 @@ class AnthropicProvider(LLMProvider):
             ]
         else:
             rest = strip_provider_keys(rest)
+        # Anthropic 的 messages 不能为空：上游只给了 system 时补一条 user 回合（同 OpenAI 兼容端）。
+        rest = ensure_conversation_turn(rest)
 
         if not system_blocks:
             return None, rest

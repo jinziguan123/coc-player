@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 from app.ai import call_budget, input_guard, turn_planner, usage_tracker
 from app.ai import tools as kp_tools
 from app.ai.agents.kp_agent import KPAgent
-from app.ai.context import build_kp_context
+from app.ai.context import build_kp_context, has_story_events
 from app.ai.llm_factory import get_fast_llm, get_llm
 from app.ai.provider import StreamStalled, model_name
 from app.services import style_editor as style_editor  # 兼容测试与插件的旧注入点
@@ -2865,6 +2865,12 @@ async def run_regenerate_generation(session_id: str) -> None:
             db, session_id, exclude_id=game_session.player_character_id,
         )
         events = session_service.get_session_events(db, session_id)
+        if not has_story_events(events):
+            # 还没有任何剧情事件（开场白从未成功生成，只剩导语/抵达/中断提示这类 system 事件）：
+            # 这是在重生成开场，按开场口径传空事件流，与 _run_opening_generation 一致——
+            # 否则 planner、规则检索等会按「已有回合」误跑，上下文也拼不出任何对话消息。
+            logger.info("重新生成：尚无剧情事件，按开场生成 session=%s", session_id)
+            events = []
         t_kp = time.monotonic(); u_kp = usage_tracker.snapshot()
         await _run_generation(
             db, session_id, game_session, module, player_char, events,
