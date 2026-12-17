@@ -33,6 +33,12 @@ from app.ai.provider import (
 
 logger = logging.getLogger(__name__)
 
+# _USAGE_ONCE_NOTE：流式响应里 usage 出现的位置因厂商而异——DeepSeek 挂在收尾内容块、标准
+# OpenAI 单独发一个 choices=[] 的块，Gemini 的 OpenAI 兼容端则在多个块里都带着（同一份或
+# 累计值）。此前「见到就 usage_tracker.add」会把 Gemini 的一次调用记成几十次，token 虚高
+# 数十倍并计入回合预算，回合半路被 BudgetExceeded 拦下（planner 一次调用记成 34 次 / 38 万）。
+# 故流内只记住最新一份，**每次请求结束时（含中途失败）记一次账**。
+
 
 def _fallback_json_schema_response_format(payload: dict) -> bool:
     """上游端点不支持 json_schema 严格结构化输出（返回 400）时降级回 json_object。"""
@@ -218,6 +224,7 @@ class OpenAICompatProvider(LLMProvider):
             raise httpx.ConnectError(_DOWN_HINT)
         last_exc: Exception | None = None
         for attempt in range(3):
+            usage: dict | None = None
             try:
                 parts: list[str] = []
                 async with self._client.stream(
@@ -241,8 +248,7 @@ class OpenAICompatProvider(LLMProvider):
                         except json.JSONDecodeError:
                             continue   # 心跳/非 JSON 行
                         if chunk.get("usage"):
-                            self.last_usage = chunk["usage"]
-                            usage_tracker.add(chunk["usage"])
+                            usage = self.last_usage = chunk["usage"]
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
@@ -281,6 +287,9 @@ class OpenAICompatProvider(LLMProvider):
                     last_exc = e
                     delay = retry_delay_seconds(attempt, response=e.response)
                     logger.warning("补全 HTTP %s，%.1fs 后重试 %d/3", code, delay, attempt + 1)
+            finally:
+                # 一次请求只记一次账：见 _USAGE_ONCE_NOTE。
+                usage_tracker.add(usage)
             if attempt < 2:
                 if delay > 0:
                     await asyncio.sleep(delay)
@@ -326,30 +335,33 @@ class OpenAICompatProvider(LLMProvider):
 
         kwargs = {"timeout": timeout} if timeout is not None else {}
         parts: list[str] = []
-        async with self._client.stream(
-            "POST", self._api_url, headers=self._headers(), json=payload, **kwargs,
-        ) as resp:
-            if getattr(resp, "status_code", 200) >= 400:
-                # 流式响应默认不读错误正文；先读完才拿得到「图片格式/数量/尺寸被拒」这类具体原因
-                try:
-                    await resp.aread()
-                except Exception:
-                    pass
-                raise RuntimeError(f"视觉接口返回 {resp.status_code}：{(resp.text or '')[:500]}")
-            async for line in iter_sse_data_lines(resp, self._api_url):
-                data_str = line[6:]
-                if data_str == "[DONE]":
-                    break
-                try:
-                    chunk = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue   # 心跳/非 JSON 行
-                if chunk.get("usage"):
-                    self.last_usage = chunk["usage"]
-                    usage_tracker.add(chunk["usage"])
-                choices = chunk.get("choices") or []
-                if choices and (piece := (choices[0].get("delta") or {}).get("content")):
-                    parts.append(piece)
+        usage: dict | None = None
+        try:
+            async with self._client.stream(
+                "POST", self._api_url, headers=self._headers(), json=payload, **kwargs,
+            ) as resp:
+                if getattr(resp, "status_code", 200) >= 400:
+                    # 流式响应默认不读错误正文；先读完才拿得到「图片格式/数量/尺寸被拒」这类具体原因
+                    try:
+                        await resp.aread()
+                    except Exception:
+                        pass
+                    raise RuntimeError(f"视觉接口返回 {resp.status_code}：{(resp.text or '')[:500]}")
+                async for line in iter_sse_data_lines(resp, self._api_url):
+                    data_str = line[6:]
+                    if data_str == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue   # 心跳/非 JSON 行
+                    if chunk.get("usage"):
+                        usage = self.last_usage = chunk["usage"]
+                    choices = chunk.get("choices") or []
+                    if choices and (piece := (choices[0].get("delta") or {}).get("content")):
+                        parts.append(piece)
+        finally:
+            usage_tracker.add(usage)   # 一次请求只记一次账：见 _USAGE_ONCE_NOTE
         text = "".join(parts)
         if not text.strip():
             self._warn_empty_completion()
@@ -446,13 +458,13 @@ class OpenAICompatProvider(LLMProvider):
         text_parts: list[str] = []
         reasoning_parts: list[str] = []
         emitted_calls: list[ToolCall] = []
+        usage: dict | None = None
         try:
             async for chunk in self._iter_stream_chunks(payload, produced):
-                # usage 可能挂在收尾内容块上（DeepSeek）或单独的 choices=[] 块（标准 OpenAI）——
-                # 见到 usage 就抓，别只认 choices 为空。
+                # usage 可能挂在收尾内容块上（DeepSeek）、单独的 choices=[] 块（标准 OpenAI），
+                # 或每块都带（Gemini）——见到就抓最新一份，收流后只记一次账（_USAGE_ONCE_NOTE）。
                 if chunk.get("usage"):
-                    self.last_usage = chunk["usage"]
-                    usage_tracker.add(chunk["usage"])
+                    usage = self.last_usage = chunk["usage"]
                 choices = chunk.get("choices") or []
                 if not choices:
                     continue
@@ -483,6 +495,7 @@ class OpenAICompatProvider(LLMProvider):
                 emitted_calls.append(call)
                 yield StreamDelta(kind="tool_call", tool_call=call)
         finally:
+            usage_tracker.add(usage)
             if text_parts or emitted_calls or reasoning_parts:
                 usage_tracker.record_llm_io(
                     model=self.model, messages=messages,
@@ -510,11 +523,11 @@ class OpenAICompatProvider(LLMProvider):
 
         produced = [False]
         text_parts: list[str] = []
+        usage: dict | None = None
         try:
             async for chunk in self._iter_stream_chunks(payload, produced):
                 if chunk.get("usage"):
-                    self.last_usage = chunk["usage"]
-                    usage_tracker.add(chunk["usage"])
+                    usage = self.last_usage = chunk["usage"]
                 # 有些 OpenAI 兼容服务会发 choices=[] 的块（usage 统计 / 内容过滤 /
                 # keep-alive），不能用 choices[0] 硬取，否则 IndexError 整段断流。
                 choices = chunk.get("choices") or []
@@ -527,6 +540,7 @@ class OpenAICompatProvider(LLMProvider):
                     text_parts.append(content)
                     yield content
         finally:
+            usage_tracker.add(usage)
             if text_parts:
                 usage_tracker.record_llm_io(
                     model=self.model, messages=messages, response="".join(text_parts),
