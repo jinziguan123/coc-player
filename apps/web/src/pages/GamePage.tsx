@@ -30,7 +30,7 @@ export function GamePage() {
           心里的上一步。流程中也不再提供「新增游戏」：此刻要么把这一步做完，要么返回。 */}
       <ArchiveHead
         title={mode ? TITLE[mode] : '开始游戏'}
-        stats={mode ? undefined : [{ label: '开着的桌', value: setup.activeSessions.length }]}
+        stats={mode ? undefined : [{ label: '开着的桌', value: setup.sessionsError ? '—' : setup.activeSessions.length }]}
         back={!!mode}
         onBack={() => setMode(null)}
         actions={mode ? undefined : (

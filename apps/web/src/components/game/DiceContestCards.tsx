@@ -22,7 +22,7 @@ export function OpposedCard({ data, fresh, ts }: { data: OpposedData; fresh: boo
   const Side = ({ s, won }: { s: OpposedSide; won: boolean }) => {
     const accent = diceAccent(s.outcome)
     return (
-      <div className="flex flex-col items-center px-3 py-1.5 rounded-md transition-all"
+      <div className="flex flex-col items-center px-3 py-1.5 rounded-md transition-[background-color,border-color,box-shadow] duration-200"
         style={{
           minWidth: '5.5rem',
           background: won ? 'color-mix(in srgb, var(--color-bg-tertiary) 60%, transparent)' : 'transparent',

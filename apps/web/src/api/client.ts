@@ -112,8 +112,38 @@ function authHeaders(base: string, extra?: HeadersInit): HeadersInit {
   return { 'X-Player-Token': getPlayerToken(serverUrlForBase(base)), ...(extra || {}) }
 }
 
+/**
+ * 网络层失败（连接被拒、DNS 失败、隧道已断）：服务器根本没回话。
+ *
+ * 与 HTTP 4xx/5xx 区分开，是因为界面对它的处理完全不同——列表拉不到时如果照常显示
+ * 「还没有…」的空态，用户会以为存档丢了，其实只是连错了主机。页面据此改显示
+ * 「连不上」并给出重试 / 切回本机的出口（见 components/ui/LoadError）。
+ */
+export class ServerUnreachableError extends Error {
+  /** 出问题的主机地址；空串 = 本机后端 */
+  readonly serverUrl: string
+  constructor(serverUrl: string, cause?: unknown) {
+    super(serverUrl
+      ? `连不上主机 ${serverUrl}，请确认房主的应用仍在运行、地址没有填错`
+      : '连不上本机后端，请确认 CoC Player 服务已经启动')
+    this.name = 'ServerUnreachableError'
+    this.serverUrl = serverUrl
+    this.cause = cause
+  }
+}
+
+/** fetch 的薄封装：只把「没连上」翻译成 ServerUnreachableError，主动取消照原样抛出。 */
+async function fetchAt(base: string, url: string, init?: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw e
+    throw new ServerUnreachableError(serverUrlForBase(base), e)
+  }
+}
+
 async function requestAt<T>(base: string, path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${base}${path}`, {
+  const res = await fetchAt(base, `${base}${path}`, {
     ...init,
     headers: authHeaders(base, { 'Content-Type': 'application/json', ...(init?.headers || {}) }),
   })
@@ -140,7 +170,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 /** multipart 文件上传：走 getApiBase()（客人模式打到房主 IP）+ 带 X-Player-Token；
  *  刻意不设 Content-Type，让浏览器自动带 multipart boundary。 */
 export async function uploadFile<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(`${getApiBase()}${path}`, {
+  const res = await fetchAt(getApiBase(), `${getApiBase()}${path}`, {
     method: 'POST',
     headers: authHeaders(getApiBase()),
     body: form,
@@ -160,7 +190,7 @@ export async function uploadFile<T>(path: string, form: FormData): Promise<T> {
 /** 与 uploadFile 同款，但固定走**本机** /api。
  *  角色卡是本机资产（后端挂 require_local_client），客人模式下也不该把它传到房主机器上。 */
 export async function uploadFileLocal<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetchAt('/api', `/api${path}`, {
     method: 'POST',
     headers: authHeaders('/api'),
     body: form,

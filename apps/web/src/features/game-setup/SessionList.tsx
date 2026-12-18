@@ -1,4 +1,5 @@
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
+import { LoadError } from '@/components/ui/LoadError'
 import { GiCrossedSwords, GiDiceTwentyFacesTwenty } from 'react-icons/gi'
 import { TiltCard } from '@/components/ui/TiltCard'
 import { lastActive } from '@/features/home/useHomeInventory'
@@ -25,16 +26,19 @@ function statusChipClass(status: string) {
 
 export function SessionList({ setup }: { setup: GameSetupState }) {
   const {
-    activeSessions, openSession, deleteSession,
+    activeSessions, sessionsError, fetchSessions, disconnectHost, openSession, deleteSession,
     remoteRooms, reconnecting, reconnectRemoteRoom, forgetRoom,
   } = setup
   // 最近交互过的桌排在前面（与首页「继续上次的桌」同一口径）
-  const sorted = [...activeSessions].sort((a, b) => lastActive(b).localeCompare(lastActive(a)))
+  // 拉取失败时手上的列表可能是上一台主机的，不再展示
+  const sorted = sessionsError ? [] : [...activeSessions].sort((a, b) => lastActive(b).localeCompare(lastActive(a)))
 
   return (
     <section>
       <h3 className="section-head">我的房间</h3>
-      {activeSessions.length === 0 && remoteRooms.length === 0 && (
+      {sessionsError ? (
+        <LoadError error={sessionsError} what="房间列表" onRetry={fetchSessions} onBackToLocal={disconnectHost} />
+      ) : activeSessions.length === 0 && remoteRooms.length === 0 && (
         <div className="empty-state">
           <span className="empty-state-icon"><GiDiceTwentyFacesTwenty /></span>
           <span className="empty-state-title">还没有开着的桌</span>
@@ -53,7 +57,12 @@ export function SessionList({ setup }: { setup: GameSetupState }) {
               role="button"
               tabIndex={0}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') openSession(session)
+                // 只认卡片本身的按键：卡内还有删除按钮，它的 Enter 会冒泡上来
+                if (event.target !== event.currentTarget) return
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  openSession(session)
+                }
               }}
               className={`card entity-card table-card table-card--${session.status}`}
             >

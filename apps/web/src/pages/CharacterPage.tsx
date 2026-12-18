@@ -8,6 +8,7 @@ import { CharacterPanel } from '../components/character/CharacterPanel'
 import { CharacterEditModal } from '../components/character/CharacterEditModal'
 import { CharacterList } from '@/features/characters/CharacterList'
 import { ArchiveHead } from '@/components/layout/ArchiveHead'
+import { LoadError } from '@/components/ui/LoadError'
 import { listCharacters, removeCharacter, type Character } from '@/features/characters/api'
 import { CharacterSheet } from '@/features/characters/sheet/CharacterSheet'
 import { DRAFT_KEY, readDraft, type SheetState } from '@/features/characters/sheet/useSheet'
@@ -34,8 +35,15 @@ export function CharacterPage() {
     setSelectedChar((prev) => (prev && prev.id === updated.id ? { ...prev, ...updated } : prev))
   }, [])
 
+  /** 拉名录失败的原因。不能吞成空数组——那样页面会写「名录还是空的」，像是角色全丢了 */
+  const [loadError, setLoadError] = useState<unknown>(null)
   const loadCharacters = useCallback(async () => {
-    setCharacters(await listCharacters())
+    try {
+      setCharacters(await listCharacters())
+      setLoadError(null)
+    } catch (e) {
+      setLoadError(e)
+    }
   }, [])
 
   useEffect(() => {
@@ -112,7 +120,7 @@ export function CharacterPage() {
     <div className="characters-page flex h-full min-h-0 flex-col pb-4">
       <ArchiveHead
         title="角色"
-        stats={[{ label: '调查员', value: characters.length }]}
+        stats={[{ label: '调查员', value: loadError ? '—' : characters.length }]}
         actions={(
           <>
             {/* 兜底：正常情况下进出房间会自动同步，这里给一个手动入口，
@@ -144,7 +152,10 @@ export function CharacterPage() {
         </div>
       )}
 
-      {/* 默认视图：一本摊开的书——左页名录、右页详情，中间一道书脊 */}
+      {loadError ? (
+        <LoadError error={loadError} what="角色名录" onRetry={loadCharacters} />
+      ) : (
+      /* 默认视图：一本摊开的书——左页名录、右页详情，中间一道书脊 */
       <div className="tome character-tome min-h-0 flex-1">
         <div className="tome-page tome-page--left">
           <CharacterList
@@ -167,6 +178,7 @@ export function CharacterPage() {
           )}
         </div>
       </div>
+      )}
 
       {editingChar && (
         <CharacterEditModal

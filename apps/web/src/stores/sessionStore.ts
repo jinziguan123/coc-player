@@ -81,6 +81,8 @@ interface SessionStore {
   hasMoreHistory: boolean
   loadingOlder: boolean
   streamingMsgId: string | null
+  /** 最近一次拉会话列表失败的原因；成功后清空 */
+  sessionsError: unknown
   fetchSessions: () => Promise<void>
   createSession: (moduleId: string, participants: ParticipantInput[], kpMode?: 'ai' | 'human') => Promise<GameSession>
   setCurrentSession: (session: GameSession) => void
@@ -123,6 +125,7 @@ function eventsToMessages(events: EventPayload[], playerCharId: string | null): 
 
 export const useSessionStore = create<SessionStore>((set, get) => ({
   sessions: [],
+  sessionsError: null,
   currentSession: null,
   messages: [],
   loading: false,
@@ -131,8 +134,12 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   streamingMsgId: null,
 
   fetchSessions: async () => {
-    const sessions = await api.get<GameSession[]>('/sessions')
-    set({ sessions })
+    try {
+      const sessions = await api.get<GameSession[]>('/sessions')
+      set({ sessions, sessionsError: null })
+    } catch (sessionsError) {
+      set({ sessionsError })
+    }
   },
 
   createSession: async (moduleId, participants, kpMode = 'ai') => {

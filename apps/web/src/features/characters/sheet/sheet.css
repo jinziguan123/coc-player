@@ -42,6 +42,7 @@
 .cs-attr-nm small { font-size: 10px; letter-spacing: .1em; color: var(--color-text-secondary); }
 .cs-attr-v { margin-left: auto; font-family: var(--font-display); font-size: 26px; line-height: 1; color: var(--color-text-accent); font-feature-settings: 'tnum'; }
 .cs-attr-v input { width: 48px; background: transparent; border: 0; border-bottom: 1px dashed var(--color-border-strong); text-align: right; font: inherit; color: inherit; outline: none; }
+.cs-attr-v input:focus-visible { border-bottom: 1px solid var(--color-accent); box-shadow: 0 1px 0 var(--color-accent); }
 .cs-attr-fr { display: flex; flex-direction: column; text-align: right; font-size: 12px; line-height: 1.35; color: var(--color-text-secondary); font-family: var(--font-display); min-width: 22px; }
 .cs-attr-delta { position: absolute; top: 3px; left: 54px; font-size: 11px; font-family: var(--font-display); }
 .cs-attr-delta.neg { color: var(--color-danger); }
@@ -93,6 +94,7 @@
 .cs-tag { margin-left: 6px; font-size: 10.5px; padding: 0 5px; border: 1px solid var(--color-border-strong); color: var(--color-text-secondary); white-space: nowrap; }
 .cs-tag.free { color: var(--color-verdigris, var(--color-success)); }
 .cs-num { width: 54px; padding: 3px 6px; text-align: right; font-family: var(--font-display); font-size: 15px; background: var(--color-input-bg, var(--color-bg-secondary)); border: 1px solid var(--color-border-strong); color: var(--color-text-primary); outline: none; }
+.cs-num:focus-visible { border-color: var(--color-accent); box-shadow: 0 0 0 1px var(--color-accent); }
 .cs-num:focus { border-color: var(--color-accent); }
 .cs-num:disabled { opacity: .3; }
 .cs-tot { font-family: var(--font-display); font-size: 18px; }

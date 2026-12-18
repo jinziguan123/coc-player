@@ -48,7 +48,7 @@ const ADMISSION_TIMEOUT_MS = 120_000
 const ADMISSION_POLL_MS = 2000
 
 export function useGameSetup() {
-  const { createSession, fetchSessions, sessions } = useSessionStore()
+  const { createSession, fetchSessions, sessions, sessionsError } = useSessionStore()
   const { modules, fetchModules } = useModuleStore()
   const navigate = useNavigate()
   /** 可选角色卡（一份，不分调查员/队友）。 */
@@ -460,6 +460,8 @@ export function useGameSetup() {
     joinRoom,
     disconnectHost,
     activeSessions,
+    sessionsError,
+    fetchSessions,
     remoteRooms,
     reconnecting,
     reconnectRemoteRoom,

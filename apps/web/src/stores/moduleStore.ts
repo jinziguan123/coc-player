@@ -34,6 +34,8 @@ interface ModuleStore {
   modules: Module[]
   currentModule: Module | null
   loading: boolean
+  /** 最近一次拉列表失败的原因；成功后清空。有它时页面显示「没拿到」而不是「书架空着」 */
+  error: unknown
   fetchModules: () => Promise<void>
   /** 提交上传并启动后台解析任务，立即返回 job_id（进度经 /modules/upload/status/{job_id} 轮询） */
   startUpload: (files: File[], ruleSystem: string) => Promise<string>
@@ -44,11 +46,18 @@ export const useModuleStore = create<ModuleStore>((set) => ({
   modules: [],
   currentModule: null,
   loading: false,
+  error: null,
 
   fetchModules: async () => {
     set({ loading: true })
-    const modules = await api.get<Module[]>('/modules')
-    set({ modules, loading: false })
+    try {
+      const modules = await api.get<Module[]>('/modules')
+      set({ modules, loading: false, error: null })
+    } catch (error) {
+      // 不往外抛：调用方大多是 useEffect 里的 fire-and-forget，抛出去只会变成
+      // 控制台里的 Uncaught (in promise)。失败交给页面按 error 渲染。
+      set({ loading: false, error })
+    }
   },
 
   startUpload: async (files, ruleSystem) => {

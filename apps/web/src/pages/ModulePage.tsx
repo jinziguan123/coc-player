@@ -10,12 +10,13 @@ import { AnimatePresence, m } from 'motion/react'
 import { ModuleCard } from '@/components/module/ModuleCard'
 import { spring } from '@/lib/motion'
 import { ArchiveHead } from '@/components/layout/ArchiveHead'
+import { LoadError } from '@/components/ui/LoadError'
 import { X } from 'lucide-react'
 
 const ALLOWED_EXTS = ['txt', 'md', 'pdf', 'docx', 'doc', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp']
 
 export function ModulePage() {
-  const { modules, loading, fetchModules, startUpload } = useModuleStore()
+  const { modules, loading, error, fetchModules, startUpload } = useModuleStore()
   const fileRef = useRef<HTMLInputElement>(null)
   const [ruleSystem, setRuleSystem] = useState('coc')
   const [uploading, setUploading] = useState(false)
@@ -26,7 +27,7 @@ export function ModulePage() {
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
   // 导入抽屉：上传是偶尔才做的事，不该常年占着首屏最好的位置。书架空着时自动摊开。
   const [uploadToggled, setUploadToggled] = useState<boolean | null>(null)
-  const uploadOpen = uploadToggled ?? (!loading && modules.length === 0)
+  const uploadOpen = uploadToggled ?? (!loading && !error && modules.length === 0)
   const setUploadOpen = (fn: (v: boolean) => boolean) => setUploadToggled(fn(uploadOpen))
 
   useEffect(() => {
@@ -112,7 +113,7 @@ export function ModulePage() {
       {/* 标题按人怎么叫它取（模组），不叫「模组管理」——管理是系统视角 */}
       <ArchiveHead
         title="模组"
-        stats={[{ label: '在库', value: modules.length }]}
+        stats={[{ label: '在库', value: error ? '—' : modules.length }]}
         actions={(
           <>
             <button
@@ -231,8 +232,10 @@ export function ModulePage() {
       )}
       </AnimatePresence>
 
-      {loading ? (
-        <p style={{ color: 'var(--color-text-secondary)' }}>加载中...</p>
+      {error ? (
+        <LoadError error={error} what="模组列表" onRetry={fetchModules} />
+      ) : loading && modules.length === 0 ? (
+        <p style={{ color: 'var(--color-text-secondary)' }}>加载中…</p>
       ) : modules.length === 0 ? (
         <div className="empty-state">
           <span className="empty-state-icon"><GiScrollUnfurled /></span>
