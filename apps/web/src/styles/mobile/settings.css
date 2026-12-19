@@ -103,7 +103,7 @@
   }
   .settings-page .rag-table-wrap table {
     min-width: 0 !important;
-    font-size: 0.7rem;
+    font-size: var(--text-2xs);
   }
   .settings-page .rag-table-wrap th,
   .settings-page .rag-table-wrap td {

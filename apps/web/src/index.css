@@ -23,7 +23,7 @@
 
   /* 文字：象牙白为主，旧黄铜灰为次 */
   --color-text-primary: #ece3cf;
-  --color-text-secondary: #ada692;
+  --color-text-secondary: #bcb49f;
   --color-text-accent: #d6b06a;
 
   /* 黄铜强调 */
@@ -99,13 +99,15 @@
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', Menlo, Consolas, monospace;
 
   /* ===== 字号刻度（此前全站几乎只有 text-xs 一档，标题与正文无层级差） ===== */
-  --text-2xs: 0.75rem;     /* 12px 徽标/角标 */
-  --text-xs: 0.8125rem;    /* 13px 次要信息 */
-  --text-sm: 0.875rem;     /* 14px 正文 */
-  --text-base: 1rem;       /* 16px 主要正文 */
-  --text-lg: 1.125rem;     /* 18px 区块标题 */
-  --text-xl: 1.625rem;     /* 26px 页面标题 */
-  --text-2xl: 2.25rem;     /* 36px 首页题铭 */
+  /* 2026-12 整体上调一档：衬线中文在深色底上比无衬线更「吃」字号，13/14px 的次要信息
+     与正文读起来发虚，整屏显得扁平。连同全站 < 12px 的散落字号一起抬了地板。 */
+  --text-2xs: 0.78125rem;  /* 12.5px 徽标/角标（全站字号地板） */
+  --text-xs: 0.875rem;     /* 14px 次要信息 */
+  --text-sm: 0.9375rem;    /* 15px 正文 */
+  --text-base: 1.0625rem;  /* 17px 主要正文 */
+  --text-lg: 1.25rem;      /* 20px 区块标题 */
+  --text-xl: 1.875rem;     /* 30px 页面标题 */
+  --text-2xl: 2.625rem;    /* 42px 首页题铭 */
 
   /* ===== 表面层级：面板 > 分组 > 条目，三层各自可辨 ===== */
   --surface-1: #101c18;    /* 面板底 */
@@ -787,7 +789,7 @@ body {
 .tome-page-head-count {
   margin-left: auto;
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.62rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
   opacity: 0.8;
 }
@@ -1680,7 +1682,7 @@ body {
   overflow: hidden;
   color: var(--color-text-tertiary, var(--color-text-secondary));
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1692,7 +1694,7 @@ body {
   border: 1px solid var(--color-accent);
   border-radius: 2px;
   color: var(--color-text-accent);
-  font-size: 0.68rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
 }
 .role-badge--aide, .role-badge--reader {
@@ -1732,7 +1734,7 @@ body {
   overflow: hidden;
   color: var(--color-text-secondary);
   font-family: var(--font-mono, ui-monospace, monospace);
-  font-size: 0.72rem;
+  font-size: var(--text-2xs);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -1809,7 +1811,7 @@ body {
   margin-left: 0.5rem;
   color: var(--color-text-secondary);
   font-family: var(--font-ui);
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
 }
 .combo-option:focus-visible {
   outline: 2px solid var(--color-text-accent);
@@ -3029,7 +3031,7 @@ body {
 }
 .kp-brief-row--act:hover:not(:disabled) { border-color: var(--color-accent); }
 .kp-brief-row--act:disabled { opacity: 0.5; }
-.kp-brief-tag { font-size: 0.5625rem; letter-spacing: 0.06em; color: var(--color-text-secondary); }
+.kp-brief-tag { font-size: 0.7rem; letter-spacing: 0.06em; color: var(--color-text-secondary); }
 .kp-brief-row--act:hover .kp-brief-tag--act { color: var(--color-text-accent); }
 
 /* ===== 真人 KP 值班台布局（对应原型 /lab/kp，lab.css 的 kl-* 扶正） =====
@@ -3053,7 +3055,7 @@ body {
 .kp-desk-section { display: flex; flex-direction: column; gap: 0.5rem; }
 /* 与原型 kl-section-label 同款：小号字距 + 延伸的隔线 */
 .kp-desk-label {
-  font-size: 0.625rem;
+  font-size: 0.72rem;
   letter-spacing: 0.22em;
   color: var(--color-text-secondary);
   display: flex;
@@ -3064,7 +3066,7 @@ body {
 /* 监控卡进左列：纵向单列、卡片松开一档（坞里的两列网格是为矮空间让路的，侧栏没这个约束） */
 .kp-desk-rail .kp-monitor { flex-direction: column; padding: 0; border-bottom: none; gap: 0.45rem; }
 .kp-desk-rail .kp-monitor-label {
-  font-size: 0.625rem; letter-spacing: 0.22em; color: var(--color-text-secondary);
+  font-size: 0.72rem; letter-spacing: 0.22em; color: var(--color-text-secondary);
   display: flex; align-items: center; gap: 0.4rem;
 }
 .kp-desk-rail .kp-monitor-label::after { content: ''; flex: 1; height: 1px; background: var(--color-border); }
@@ -3076,10 +3078,10 @@ body {
 .kp-desk-rail .kp-mon .game-vital-item { gap: 0.25rem; margin: 0 !important; }
 .kp-desk-rail .kp-mon .game-vital-header { flex-direction: column-reverse; align-items: flex-start; gap: 0.2rem; }
 .kp-desk-rail .kp-mon .game-vital-sublabel { display: none; }
-.kp-desk-rail .kp-mon .game-vital-label { font-size: 0.625rem; letter-spacing: 0.14em; }
+.kp-desk-rail .kp-mon .game-vital-label { font-size: 0.72rem; letter-spacing: 0.14em; }
 .kp-desk-rail .kp-mon .game-vital-values { padding-left: 0; }
 .kp-desk-rail .kp-mon .game-vital-cur { font-size: 1.35rem; line-height: 1; }
-.kp-desk-rail .kp-mon .game-vital-max { font-size: 0.625rem; }
+.kp-desk-rail .kp-mon .game-vital-max { font-size: 0.72rem; }
 .kp-desk-rail .kp-mon .game-vital-track { height: 3px; }
 .kp-mon-badges { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .kp-mon-badges:empty { display: none; }
@@ -3102,7 +3104,7 @@ body {
 /* 信号灯：与原型 kl-signal 一致——点灯 + 告警脉冲 */
 .kp-signal {
   display: flex; align-items: center; gap: 0.4rem;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   padding: 0.3rem 0.45rem;
   border-radius: 3px;
   border: 1px solid var(--color-border);
@@ -3268,7 +3270,7 @@ body {
 /* 顶栏值班条附加物：场景定位串 + 主台分段切换 */
 .kp-locus {
   font-family: var(--font-mono);
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
   color: var(--color-text-secondary);
   white-space: nowrap;
@@ -3304,7 +3306,7 @@ body {
   border-radius: 50%;
   border: 1px solid var(--color-border-strong);
   font-family: var(--font-display);
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-accent);
 }
 .kp-mon-name { font-family: var(--font-display); font-size: 0.8125rem; line-height: 1.1; }
@@ -3749,7 +3751,7 @@ body {
 
 /* 库存条目的小动作按钮：用 / 给 / 丢 */
 .inv-act {
-  font-size: 0.68rem;
+  font-size: var(--text-2xs);
   padding: 0.1rem 0.5rem;
   border-radius: 3px;
   border: 1px solid var(--color-border-strong);
@@ -3885,7 +3887,7 @@ button.chip, .chip-btn { cursor: pointer; }
 
 .badge {
   display: inline-block;
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   padding: 0.1rem 0.4rem;
   border-radius: 2px;
   background: var(--color-bg-tertiary);
@@ -3979,7 +3981,7 @@ button.chip, .chip-btn { cursor: pointer; }
   padding: 0.6rem 0.85rem;
   margin-bottom: 2px;
   border-radius: 3px;
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-family: var(--font-title);   /* 与 logo 同为衬线，避免菜单继承无衬线 body */
   letter-spacing: 0.03em;
   text-decoration: none;
@@ -4057,7 +4059,7 @@ button.chip, .chip-btn { cursor: pointer; }
   border-radius: 999px;
   font-style: normal;
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--text-2xs);
   color: var(--color-bg-primary);
   background: var(--color-accent);
 }
@@ -4176,7 +4178,7 @@ button.chip, .chip-btn { cursor: pointer; }
   border: none;
   border-radius: 3px;
   font-family: var(--font-title);
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   letter-spacing: 0.03em;
   text-align: left;
   color: var(--color-text-secondary);
@@ -4605,7 +4607,7 @@ button.chip, .chip-btn { cursor: pointer; }
   border-radius: 2px;
   background: var(--color-input-bg);
   font-family: var(--font-mono);
-  font-size: 0.68rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
 }
 .kp-mention-head-note { opacity: 0.8; }
@@ -4727,7 +4729,7 @@ button.chip, .chip-btn { cursor: pointer; }
 
 /* 消息时间戳：常驻挂一个现实世界的 10:39，会把 1920 年代的雾港硬生生拽出戏。信息本身仍有用
    （回看某事发生在几点），所以留着，只在 hover 该条消息时浮现——与上面的编辑/删除同一机制。 */
-.msg-ts { font-size: 0.6rem; opacity: 0; transition: opacity 0.12s ease; }
+.msg-ts { font-size: 0.72rem; opacity: 0; transition: opacity 0.12s ease; }
 .msg-row:hover .msg-ts,
 .msg-row:focus-within .msg-ts { opacity: 0.5; }
 @media (prefers-reduced-motion: reduce) { .msg-ts { transition: none; } }
@@ -4766,7 +4768,7 @@ button.chip, .chip-btn { cursor: pointer; }
 /* 类型标记：结果里混着旁白/台词/骰子，一个窄标签就够分辨，不必上图标 */
 .search-result-type {
   flex-shrink: 0;
-  font-size: 0.6rem;
+  font-size: 0.72rem;
   line-height: 1.4;
   padding: 0 0.25rem;
   border-radius: 3px;
@@ -4986,7 +4988,7 @@ select.input option {
 }
 .seat-pick-sub {
   margin-bottom: 0.4rem;
-  font-size: 0.72rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
 }
 /* 角色卡 chip：与「按钮」区分开——它是一个可挑选的对象，不是一个动作 */
@@ -5062,15 +5064,15 @@ select.input option {
   font-weight: 500;
   color: var(--color-text-primary);
 }
-.char-card-meta { font-size: 0.72rem; color: var(--color-text-secondary); }
+.char-card-meta { font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .char-card-vitals {
   display: flex;
   gap: 0.6rem;
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
 }
 .char-card-skills {
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   line-height: 1.5;
   color: var(--color-text-secondary);
   opacity: 0.85;
@@ -5660,7 +5662,7 @@ select.input option {
   right: -0.25rem;
   min-width: 1.15rem;
   padding: 0 0.25rem;
-  font-size: 0.65rem;
+  font-size: var(--text-2xs);
   line-height: 1.15rem;
   text-align: center;
   color: var(--color-bg-primary);
@@ -5713,7 +5715,7 @@ select.input option {
 .chat-dock-jump {
   margin: 0 0.6rem 0.3rem;
   padding: 0.2rem 0;
-  font-size: 0.72rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-accent);
   border: 1px solid var(--color-border);
   border-radius: var(--radius, 8px);
@@ -5723,7 +5725,7 @@ select.input option {
 .chat-dock-typing {
   height: 1rem;
   padding: 0 0.6rem;
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   font-style: italic;
   color: var(--color-text-secondary);
 }
@@ -6152,7 +6154,7 @@ select.input option {
 /* 顶部条轮次徽章：衬线标题字 + 细描边 */
 .combat-round-badge {
   font-family: var(--font-title);
-  font-size: 0.72rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
   color: var(--color-text-secondary);
   border: 1px solid var(--color-border-strong);
@@ -6190,7 +6192,7 @@ select.input option {
 .combat-ruler {
   display: flex;
   font-family: var(--font-mono);
-  font-size: 0.5625rem;
+  font-size: 0.7rem;
   letter-spacing: 0.08em;
   color: var(--color-text-secondary);
   opacity: 0.55;
@@ -6296,7 +6298,7 @@ select.input option {
   left: 50%;
   transform: translateX(-50%);
   white-space: nowrap;
-  font-size: 0.5625rem;
+  font-size: 0.7rem;
   line-height: 1;
   padding: 1px 4px;
   border-radius: 2px;
@@ -6618,7 +6620,7 @@ select.input option {
   color: var(--color-text-primary);
 }
 .combat-rail-next {
-  font-size: 0.5rem;
+  font-size: 0.6875rem;
   letter-spacing: 0.06em;
   padding: 0 0.2rem;
   border: 1px solid var(--color-border);
@@ -6712,7 +6714,7 @@ select.input option {
 .combat-figpick-head button:hover { color: var(--color-text-accent); }
 .combat-figpick-body { max-height: 15rem; overflow-y: auto; padding: 0.25rem 0.4rem 0.4rem; }
 .combat-figpick-group {
-  font-size: 0.5rem; letter-spacing: 0.18em;
+  font-size: 0.6875rem; letter-spacing: 0.18em;
   color: var(--color-text-secondary);
   margin: 0.35rem 0 0.2rem;
 }
@@ -6722,7 +6724,7 @@ select.input option {
   padding: 0.25rem 0.1rem;
   border: 1px solid transparent;
   border-radius: 3px;
-  font-size: 0.5rem;
+  font-size: 0.6875rem;
   color: var(--color-text-secondary);
   transition: background 0.12s, border-color 0.12s, color 0.12s;
 }
@@ -6872,7 +6874,7 @@ select.input option {
   min-width: 1.15rem;
   padding: 0 0.25rem;
   font-family: var(--font-mono);
-  font-size: 0.65rem;
+  font-size: var(--text-2xs);
   line-height: 1.15rem;
   text-align: center;
   color: var(--color-bg-primary);
@@ -7148,7 +7150,7 @@ select.input option {
   position: relative;
   width: 82%;
   margin: 0.45rem auto 0;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.04em;
   color: color-mix(in srgb, var(--color-accent) 85%, transparent);
   text-align: center;
@@ -7157,7 +7159,7 @@ select.input option {
 .tome-book-foot {
   position: relative;
   margin: 0.45rem 0 0;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.06em;
   color: color-mix(in srgb, var(--color-accent) 75%, transparent);
 }
@@ -7672,7 +7674,7 @@ select.input option {
 
 .rules-master { display: flex; align-items: center; gap: 0.75rem; padding: 0.35rem 0.75rem; border: 1px solid var(--color-border-strong); background: var(--color-bg-secondary); }
 .rules-master .t { font: 600 0.8125rem/1.3 var(--font-title); letter-spacing: 0.05em; color: var(--color-text-primary); }
-.rules-master .d { font-size: 11px; color: var(--color-text-secondary); }
+.rules-master .d { font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .rules-master.off { border-color: var(--color-danger); }
 
 .rules-draft { position: absolute; left: 0; right: 0; bottom: 0; z-index: 5; display: flex; align-items: center; gap: 1rem; padding: 0.85rem 2.25rem;
@@ -7680,7 +7682,7 @@ select.input option {
 .rules-draft .n { font: 400 1.7rem/1 var(--font-display); color: var(--color-text-accent); }
 .rules-draft .what { font-size: 0.8125rem; color: var(--color-text-secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .rules-draft .what em { font-style: normal; color: var(--color-text-primary); }
-.rules-draft .scope { font-size: 11px; color: var(--color-text-secondary); margin-top: 2px; }
+.rules-draft .scope { font-size: var(--text-2xs); color: var(--color-text-secondary); margin-top: 2px; }
 
 .rules-flash { animation: rules-flash 1.2s cubic-bezier(.2,.8,.2,1); }
 @keyframes rules-flash { 0% { background: color-mix(in srgb, var(--color-accent) 28%, transparent); } 100% { background: transparent; } }
@@ -7702,7 +7704,7 @@ select.input option {
 .rules-tabbtn-icon { position: relative; width: 1.35rem; height: 1.35rem; flex: none; }
 .rules-tabbtn-text { position: relative; display: flex; flex-direction: column; gap: 0.2rem; }
 .rules-tabbtn-text .t { font: 600 0.95rem/1.2 var(--font-title); letter-spacing: 0.1em; }
-.rules-tabbtn-text .d { font-size: 11px; letter-spacing: 0.04em; color: var(--color-text-secondary); }
+.rules-tabbtn-text .d { font-size: var(--text-2xs); letter-spacing: 0.04em; color: var(--color-text-secondary); }
 .rules-compare-toggle { margin-left: auto; align-self: center; font-size: var(--text-2xs); color: var(--color-accent); text-decoration: underline; text-underline-offset: 3px; }
 .rules-compare { margin-top: 0.75rem; border: 1px solid var(--color-border-strong); background: var(--color-bg-secondary); padding: 0.85rem 1rem; }
 .rules-compare table { width: 100%; border-collapse: collapse; font-size: 0.8125rem; line-height: 1.6; }
@@ -7868,7 +7870,7 @@ select.input option {
   padding: 0 0.35rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 2px;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   line-height: 1.5;
   white-space: nowrap;
   color: var(--color-text-secondary);
@@ -7885,11 +7887,11 @@ select.input option {
 .kp-roster-vitals { display: flex; gap: 0.6rem; }
 .kp-roster-vital { flex: 1; display: flex; flex-direction: column; gap: 0.2rem; min-width: 0; }
 .kp-roster-vital-label { display: flex; align-items: baseline; justify-content: space-between; gap: 0.3rem; }
-.kp-roster-vital-label em { font-style: normal; font-size: 0.625rem; font-weight: 600; letter-spacing: 0.14em; color: var(--color-text-secondary); }
+.kp-roster-vital-label em { font-style: normal; font-size: 0.72rem; font-weight: 600; letter-spacing: 0.14em; color: var(--color-text-secondary); }
 .kp-roster-vital-label b { font-family: var(--font-display); font-size: var(--text-sm); font-weight: 400; color: var(--color-text-primary); }
 .kp-roster-vital i { display: block; height: 3px; border-radius: 1px; background: var(--vital-hp); transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1); }
 .kp-roster-vital--san i { background: var(--vital-san); }
-.kp-roster-vital-note { flex: 1; align-self: center; font-size: 0.6875rem; letter-spacing: 0.06em; color: var(--color-text-secondary); }
+.kp-roster-vital-note { flex: 1; align-self: center; font-size: var(--text-2xs); letter-spacing: 0.06em; color: var(--color-text-secondary); }
 .kp-roster-conditions { display: flex; flex-wrap: wrap; gap: 0.25rem; }
 .kp-roster-condition {
   display: inline-flex;
@@ -7898,7 +7900,7 @@ select.input option {
   padding: 0 0.3rem;
   border: 1px solid color-mix(in srgb, var(--color-danger) 55%, transparent);
   border-radius: 2px;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   color: var(--color-danger);
 }
 .kp-roster-signals { display: flex; flex-direction: column; gap: 0.3rem; margin-top: auto; }
@@ -7914,7 +7916,7 @@ select.input option {
 }
 .kp-roster-signal--alert { color: var(--color-text-accent); border-color: color-mix(in srgb, var(--color-accent) 45%, transparent); }
 .kp-roster-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; animation: kp-desk-pulse 1.8s ease-in-out infinite; }
-.kp-roster-hint { margin: 0; font-size: 0.6875rem; line-height: 1.6; color: var(--color-text-secondary); opacity: 0.75; }
+.kp-roster-hint { margin: 0; font-size: var(--text-2xs); line-height: 1.6; color: var(--color-text-secondary); opacity: 0.75; }
 /* 换战棋轮廓：悬停 / 聚焦才露出的小钮，面板浮在棋盘上 */
 .kp-roster-figure {
   position: absolute;
@@ -7965,9 +7967,9 @@ select.input option {
 .kp-ledger-head-main { display: flex; flex-direction: column; gap: 0.25rem; min-width: 0; }
 .kp-ledger-title { font-family: var(--font-title); font-size: var(--text-lg); font-weight: 700; letter-spacing: 0.18em; color: var(--color-text-accent); }
 .kp-ledger-sub { font-size: var(--text-xs); color: var(--color-text-secondary); }
-.kp-ledger-live { display: flex; align-items: center; gap: 0.35rem; font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--color-verdigris); }
+.kp-ledger-live { display: flex; align-items: center; gap: 0.35rem; font-size: var(--text-2xs); letter-spacing: 0.08em; color: var(--color-verdigris); }
 .kp-ledger-live-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; animation: kp-desk-pulse 1.8s ease-in-out infinite; }
-.kp-ledger-tally { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem; font-size: 0.6875rem; color: var(--color-text-secondary); }
+.kp-ledger-tally { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 0.15rem; font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .kp-ledger-tally b { font-family: var(--font-display); font-size: 1.35rem; font-weight: 400; line-height: 1; color: var(--color-text-primary); margin-right: 0.15rem; }
 /* 筛选：分段控件（与模组详情的视图切换同款） */
 .kp-ledger-filters {
@@ -8019,7 +8021,7 @@ select.input option {
   padding: 0.15rem 0.5rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 2px;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
   transition: color 0.15s, border-color 0.15s, background 0.15s;
 }
@@ -8051,7 +8053,7 @@ select.input option {
   border-bottom: 1px solid var(--color-border);
 }
 .kp-ledger-round-no { color: var(--color-text-accent); }
-.kp-ledger-round-state { font-size: 0.6875rem; color: var(--color-verdigris); }
+.kp-ledger-round-state { font-size: var(--text-2xs); color: var(--color-verdigris); }
 .kp-ledger-round-count { margin-left: auto; font-family: var(--font-display); font-size: var(--text-xs); color: var(--color-text-secondary); }
 .kp-ledger-entry {
   display: flex;
@@ -8083,21 +8085,21 @@ select.input option {
 .kp-ledger-badge--enemy::before { border-color: color-mix(in srgb, var(--combat-foe) 60%, transparent); }
 .kp-ledger-badge--ally::before { border-color: var(--color-verdigris); }
 .kp-ledger-badge--player::before { border-color: var(--combat-friend); }
-.kp-ledger-badge--kp { font-family: var(--font-title); font-size: 0.5625rem; font-weight: 700; color: var(--color-text-accent); }
+.kp-ledger-badge--kp { font-family: var(--font-title); font-size: 0.7rem; font-weight: 700; color: var(--color-text-accent); }
 .kp-ledger-badge--kp::before { border-color: var(--color-accent); background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
 .kp-ledger-badge--roll { color: var(--color-dice-gold); }
 .kp-ledger-badge--roll::before { border-color: transparent; }
 .kp-ledger-entry-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .kp-ledger-meta { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.4rem; min-height: 22px; }
 .kp-ledger-who { font-family: var(--font-title); font-size: var(--text-sm); font-weight: 700; letter-spacing: 0.04em; color: var(--color-text-primary); }
-.kp-ledger-role { font-size: 0.6875rem; color: var(--color-text-secondary); }
-.kp-ledger-time { font-family: var(--font-display); font-size: 0.6875rem; color: var(--color-text-secondary); opacity: 0.8; }
+.kp-ledger-role { font-size: var(--text-2xs); color: var(--color-text-secondary); }
+.kp-ledger-time { font-family: var(--font-display); font-size: var(--text-2xs); color: var(--color-text-secondary); opacity: 0.8; }
 .kp-ledger-stamp {
   margin-left: auto;
   padding: 0 0.35rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 2px;
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   color: var(--color-text-secondary);
 }
 .kp-ledger-stamp--hot { color: var(--color-on-accent); background: var(--color-accent); border-color: var(--color-accent); font-weight: 700; animation: pendingBreath 1.8s ease-in-out infinite; }
@@ -8121,10 +8123,10 @@ select.input option {
   background: var(--surface-sunken);
 }
 .kp-ledger-card--mech { border-left-color: var(--color-brass-dim); }
-.kp-ledger-card-head { display: flex; align-items: center; gap: 0.35rem; font-size: 0.6875rem; letter-spacing: 0.1em; color: var(--color-text-secondary); }
+.kp-ledger-card-head { display: flex; align-items: center; gap: 0.35rem; font-size: var(--text-2xs); letter-spacing: 0.1em; color: var(--color-text-secondary); }
 .kp-ledger-card-head b { margin-left: auto; color: var(--color-dice-gold); letter-spacing: 0; }
 .kp-ledger-card-body { margin: 0.2rem 0 0; font-size: var(--text-xs); line-height: 1.6; color: var(--color-text-primary); }
-.kp-ledger-card-note { margin: 0.25rem 0 0; font-size: 0.6875rem; color: var(--color-text-accent); }
+.kp-ledger-card-note { margin: 0.25rem 0 0; font-size: var(--text-2xs); color: var(--color-text-accent); }
 .kp-ledger-acts { display: flex; gap: 0.35rem; }
 .kp-ledger-empty,
 .kp-ledger-tail { padding: 1rem 0.5rem; text-align: center; font-size: var(--text-xs); line-height: 1.6; color: var(--color-text-secondary); opacity: 0.8; }
@@ -8151,7 +8153,7 @@ select.input option {
   justify-content: space-between;
   padding: 0.4rem 1rem;
   border-top: 1px solid var(--color-border);
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   letter-spacing: 0.08em;
   color: var(--color-text-secondary);
 }
@@ -8361,7 +8363,7 @@ select.input option {
 .trace-summary > div { display: flex; flex-direction: column; align-items: center; gap: 0.15rem; padding: 0.6rem 0.2rem; }
 .trace-summary > div + div { border-left: 1px solid var(--color-border); }
 .trace-summary b { font-family: var(--font-display); font-size: 1.35rem; font-weight: 400; line-height: 1; color: var(--color-text-primary); }
-.trace-summary span { font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--color-text-secondary); }
+.trace-summary span { font-size: var(--text-2xs); letter-spacing: 0.08em; color: var(--color-text-secondary); }
 .trace-summary .is-bad b { color: var(--color-danger); }
 /* 按环节汇总：环节 / token（带比例条）/ 缓存命中 / 思考占比 + 末行对账 */
 .trace-usage { margin-bottom: 0.75rem; font-size: var(--text-xs); }
@@ -8372,11 +8374,11 @@ select.input option {
   gap: 0.5rem;
   padding: 0.25rem 0;
 }
-.trace-usage-head { font-size: 0.6875rem; letter-spacing: 0.08em; color: var(--color-text-secondary); border-bottom: 1px solid var(--color-border); }
+.trace-usage-head { font-size: var(--text-2xs); letter-spacing: 0.08em; color: var(--color-text-secondary); border-bottom: 1px solid var(--color-border); }
 .trace-usage-head > span:not(:first-child), .trace-usage-row > span:not(:first-child) { text-align: right; }
 .trace-usage-row { color: var(--color-text-primary); font-family: var(--font-display); }
 .trace-usage-tok { display: flex; align-items: center; gap: 0.45rem; }
-.trace-usage-diff { margin-top: 0.35rem; padding-top: 0.35rem; border-top: 1px dashed var(--color-border); font-size: 0.6875rem; color: var(--color-text-secondary); }
+.trace-usage-diff { margin-top: 0.35rem; padding-top: 0.35rem; border-top: 1px dashed var(--color-border); font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .trace-usage-diff.is-bad { color: var(--color-danger); }
 /* 列表 */
 .trace-list { display: flex; flex-direction: column; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
@@ -8399,7 +8401,7 @@ select.input option {
   border-radius: 2px;
   text-align: center;
   font-family: var(--font-title);
-  font-size: 0.6875rem;
+  font-size: var(--text-2xs);
   font-weight: 600;
   color: var(--color-text-accent);
 }
@@ -8409,15 +8411,15 @@ select.input option {
 .trace-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.3rem; }
 .trace-row-top { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.4rem; min-width: 0; font-size: var(--text-xs); }
 .trace-stage { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--color-text-primary); }
-.trace-outcome { padding: 0 0.3rem; border-radius: 2px; font-size: 0.6875rem; color: var(--color-on-danger); background: var(--color-danger-deep); }
-.trace-time, .trace-seq { margin-left: auto; font-family: var(--font-display); font-size: 0.6875rem; color: var(--color-text-secondary); }
+.trace-outcome { padding: 0 0.3rem; border-radius: 2px; font-size: var(--text-2xs); color: var(--color-on-danger); background: var(--color-danger-deep); }
+.trace-time, .trace-seq { margin-left: auto; font-family: var(--font-display); font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .trace-row-bottom { display: flex; align-items: center; gap: 0.55rem; }
 /* 耗时比例条：相对本页最慢的一次，越长越该看 */
 .trace-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--surface-sunken); overflow: hidden; }
 .trace-bar i { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--color-brass-dim), var(--color-accent)); }
 .trace-row--bad .trace-bar i { background: var(--color-danger); }
 .trace-ms { width: 3.6rem; text-align: right; font-family: var(--font-display); font-size: var(--text-sm); color: var(--color-text-primary); }
-.trace-tok { width: 6.2rem; text-align: right; font-size: 0.6875rem; color: var(--color-text-secondary); white-space: nowrap; }
+.trace-tok { width: 6.2rem; text-align: right; font-size: var(--text-2xs); color: var(--color-text-secondary); white-space: nowrap; }
 /* 动作意图 */
 .trace-filters { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.75rem; }
 .trace-seg { display: inline-flex; flex: none; border: 1px solid var(--color-border-strong); border-radius: 2px; overflow: hidden; }
@@ -8625,7 +8627,7 @@ select.input option {
   font-family: var(--font-title);
   color: var(--color-text-accent);
 }
-.vn-history-hint { margin-left: auto; font-family: inherit; font-size: 0.72rem; color: var(--color-text-secondary); }
+.vn-history-hint { margin-left: auto; font-family: inherit; font-size: var(--text-2xs); color: var(--color-text-secondary); }
 .vn-history-list { flex: 1; overflow-y: auto; padding: 0.5rem 0.9rem 1rem; }
 .vn-history-row { position: relative; border-radius: 6px; }
 .vn-history-row[data-vn-current] { box-shadow: inset 2px 0 0 var(--color-accent); background: color-mix(in srgb, var(--color-accent) 7%, transparent); }
@@ -8638,7 +8640,7 @@ select.input option {
   border-radius: 999px;
   background: var(--color-bg-primary);
   color: var(--color-text-accent);
-  font-size: 0.7rem;
+  font-size: var(--text-2xs);
   opacity: 0;
   cursor: pointer;
   transition: opacity 0.15s;
@@ -8683,9 +8685,9 @@ select.input option {
 .display-mode.is-on { border-color: var(--color-accent); background: rgba(212, 162, 78, 0.08); }
 .display-mode b { font-family: var(--font-title); font-size: 0.9rem; color: var(--color-text-primary); }
 .display-mode.is-on b { color: var(--color-text-accent); }
-.display-mode > span:last-child { font-size: 0.72rem; line-height: 1.5; color: var(--color-text-secondary); }
+.display-mode > span:last-child { font-size: var(--text-2xs); line-height: 1.5; color: var(--color-text-secondary); }
 /* 设置 · 高级：档位数值行 + 运行预算参数行 */
-.agent-preset-figures { font-size: 0.7rem; color: var(--color-text-accent); font-variant-numeric: tabular-nums; }
+.agent-preset-figures { font-size: var(--text-2xs); color: var(--color-text-accent); font-variant-numeric: tabular-nums; }
 .agent-params { display: flex; flex-direction: column; }
 .agent-param { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 0.75rem 0; border-top: 1px solid var(--color-border); }
 .agent-param:first-child { border-top: none; padding-top: 0; }

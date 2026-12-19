@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { GiCharacter, GiReturnArrow, GiScrollUnfurled, GiUpCard } from 'react-icons/gi'
 import { RefreshCw } from 'lucide-react'
@@ -50,6 +50,19 @@ export function CharacterPage() {
     void loadCharacters()
     try { localStorage.removeItem(LEGACY_DRAFT_KEY) } catch { /* 隐私模式 */ }
   }, [loadCharacters])
+
+  // 宽屏下书是左右摊开的：进页时直接翻到名录第一个人，别让右页整面空着。
+  // 只做一次——之后用户主动合上（再点一次取消选中）就尊重他的选择。
+  // 窄屏是上下叠放，自动选中会把人直接滚走，不做。
+  const autoPicked = useRef(false)
+  useEffect(() => {
+    if (autoPicked.current || selectedChar || characters.length === 0) return
+    autoPicked.current = true
+    const wide = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(min-width: 1024px)').matches
+    if (wide) setSelectedChar(characters[0])
+  }, [characters, selectedChar])
 
   // 手动把参战结果取回本机（兜底；正常进出房间会自动同步，见 useSyncBack）。
   const connectedToHost = !!getServerUrl()
