@@ -1359,6 +1359,15 @@ body {
   transform: rotate(45deg);
 }
 /* 图片窗：x 30–510、y 30–836，顶部半圆半径 240（=窗宽一半；纵向 240/806 ≈ 29.78%） */
+/* 空门里摆模组封面时的简介：最多三行，别把按钮挤出门外 */
+.portal-scene--clamp {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-width: 22rem;
+  margin-inline: auto;
+}
 .portal-window {
   position: absolute;
   left: 5.556%;
@@ -3632,7 +3641,7 @@ body {
   padding: 0.375rem 0.75rem;
   border: 1px solid var(--color-border-strong);
   border-radius: 3px;
-  font-size: 0.875rem;
+  font-size: var(--text-sm);
   font-family: var(--font-ui);
   background: var(--color-input-bg);
   color: var(--color-text-primary);
@@ -4678,6 +4687,57 @@ button.chip, .chip-btn { cursor: pointer; }
   gap: 0.5rem;
   padding-top: 0.75rem;
   border-top: 1px solid var(--color-border);
+}
+/* ---- 桌面端：发言框是整页的主操作，做成一张「写字台」----
+   此前它是一根与搜索框同款的细线输入框，和顶栏十来个按钮同一分量，眼睛找不到「该在哪儿说话」。
+   现在：整块带框的台面，输入用游戏内的楷体与正文同字号（写下的就是会出现在桌上的话），
+   聚焦时整张台面亮起黄铜描边；发送按钮收进台面右侧。手机端另有 mobile/game.css，不受影响。 */
+@media (min-width: 768px) {
+  .game-session-layout .chat-input-bar,
+  .chat-input-bar:not(.chat-input-bar--kp) {
+    margin-top: 0.5rem;
+    padding: 0.55rem 0.55rem 0.55rem 0.85rem;
+    border: 1px solid var(--color-border-strong);
+    border-radius: var(--radius-lg);
+    background:
+      linear-gradient(180deg, color-mix(in srgb, var(--color-accent) 5%, transparent), transparent 60%),
+      var(--surface-1);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-accent) 10%, transparent), 0 -8px 24px -12px var(--shadow-color-strong);
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+  .chat-input-bar:not(.chat-input-bar--kp):focus-within {
+    border-color: var(--color-accent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--color-accent) 18%, transparent), 0 0 0 3px color-mix(in srgb, var(--color-accent) 14%, transparent);
+  }
+  .chat-input-bar:not(.chat-input-bar--kp) textarea.input {
+    min-height: 2.6rem;
+    padding: 0.45rem 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    font-family: var(--font-game);
+    font-size: var(--text-base);
+    line-height: 1.6;
+  }
+  .chat-input-bar:not(.chat-input-bar--kp) textarea.input:focus-visible { outline: none; }
+  .chat-input-bar:not(.chat-input-bar--kp) .btn-primary { min-height: 2.6rem; padding-inline: 1.3rem; }
+}
+/* ---- 对局顶栏工具：去框成「幽灵按钮」----
+   九个控件个个带框、同一分量，顶栏像一排报警灯。工具只是工具：平时只留图标与字，
+   悬停/聚焦再浮出底色与描边；房间名与房间码才是顶栏的主角。仅桌面端，手机端见 mobile/game.css。 */
+@media (min-width: 768px) {
+  .game-topbar-tools .btn-secondary {
+    border-color: transparent;
+    background: transparent;
+    color: var(--color-text-secondary);
+    letter-spacing: 0.06em;
+  }
+  .game-topbar-tools .btn-secondary:hover:not(:disabled) {
+    border-color: var(--color-border-strong);
+    background: color-mix(in srgb, var(--color-accent) 7%, transparent);
+    color: var(--color-text-primary);
+    box-shadow: none;
+  }
 }
 /* 真人 KP 没有发言框（他不占玩家席），这里放一句说明，免得底部空一块让人以为坏了。 */
 .chat-input-bar--kp {

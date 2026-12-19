@@ -5,7 +5,7 @@ import { CaseFileHeader } from './CaseFileHeader'
 import type { HomeInventory } from '@/features/home/useHomeInventory'
 
 const inv = (over: Partial<HomeInventory> = {}): HomeInventory => ({
-  characters: 0, modules: 0, openSessions: [], ...over,
+  characters: 0, modules: 0, openSessions: [], coverModule: null, ...over,
 })
 
 const open = (inventory: HomeInventory | null) =>

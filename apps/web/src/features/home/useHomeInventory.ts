@@ -13,6 +13,32 @@ export interface HomeInventory {
   modules: number
   /** 还开着的桌（进行中/暂停/大厅中），按后端返回的顺序 */
   openSessions: SessionSummary[]
+  /** 书架上第一本有封面（首个场景配图）的模组：没有在跑的桌时，拱门里摆它，空门变成邀请 */
+  coverModule: CoverModule | null
+}
+
+export interface CoverModule {
+  title: string
+  cover: string
+  /** 一句话简介，可能为空 */
+  description: string
+}
+
+interface ModuleLite {
+  title?: string
+  description?: string
+  scenes?: Array<{ image?: unknown }>
+}
+
+/** 与模组卡（ModuleCard）同一口径：封面 = 首个场景的配图 */
+export function pickCoverModule(modules: ModuleLite[]): CoverModule | null {
+  for (const m of modules) {
+    const cover = m.scenes?.[0]?.image
+    if (typeof cover === 'string' && cover) {
+      return { title: m.title || '未命名模组', cover, description: m.description || '' }
+    }
+  }
+  return null
 }
 
 /** 还开着 = 能点进去接着玩的。已收场的局不算，它们属于战报而不是工作台。 */
@@ -34,7 +60,7 @@ export function useHomeInventory(): HomeInventory | null {
       try {
         const [characters, modules, sessions] = await Promise.all([
           api.get<unknown[]>('/characters'),
-          api.get<unknown[]>('/modules'),
+          api.get<ModuleLite[]>('/modules'),
           api.get<SessionSummary[]>('/sessions'),
         ])
         if (!alive) return
@@ -42,6 +68,7 @@ export function useHomeInventory(): HomeInventory | null {
           characters: characters.length,
           modules: modules.length,
           openSessions: sessions.filter((s) => isOpen(s.status)),
+          coverModule: pickCoverModule(modules),
         })
       } catch {
         // 取不到就当没有：首页的入口与介绍照常可用，不为一行库存挡住整页

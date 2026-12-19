@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { animate, m, useReducedMotion } from 'motion/react'
 import { GiCrossedSwords, GiDoorway } from 'react-icons/gi'
 import { DecoSunburst } from '@/components/ui/deco'
-import { lastActive, sessionHref } from '@/features/home/useHomeInventory'
+import { lastActive, sessionHref, type CoverModule } from '@/features/home/useHomeInventory'
 import type { SessionSummary } from '@/features/game-setup/types'
 import { ease, spring } from '@/lib/motion'
 import { relativeTime } from '@/lib/relativeTime'
@@ -40,7 +40,7 @@ const draw = (delay: number) => ({
  *
  * 没有在跑的桌时，门里是一片日芒纹，门下是「开第一局」的邀请：空状态是邀请，不是播报。
  */
-export function HomePortal({ session }: { session: SessionSummary | null }) {
+export function HomePortal({ session, coverModule = null }: { session: SessionSummary | null; coverModule?: CoverModule | null }) {
   return (
     <div className="portal-stage">
       <div className="portal">
@@ -58,7 +58,7 @@ export function HomePortal({ session }: { session: SessionSummary | null }) {
           animate={{ opacity: 1, y: 0 }}
           transition={{ ...spring.pop, delay: 0.95 }}
         />
-        {session ? <SessionWindow session={session} /> : <EmptyWindow />}
+        {session ? <SessionWindow session={session} /> : <EmptyWindow module={coverModule} />}
       </div>
     </div>
   )
@@ -208,20 +208,44 @@ function PortalEnter({ rect, image, onDone }: { rect: DOMRect; image?: string | 
   )
 }
 
-function EmptyWindow() {
+/**
+ * 没有在跑的桌。书架上有带封面的模组时，门里摆它的封面——「门后是什么」比一片日芒纹更能
+ * 让人想推门；书架也空着时才退回日芒纹。两种都只给一个出口：开一局。
+ */
+function EmptyWindow({ module }: { module: CoverModule | null }) {
   return (
     <m.div
-      className="portal-window portal-window--bare"
+      className={`portal-window ${module ? '' : 'portal-window--bare'}`}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       transition={{ duration: 0.9, delay: 0.35, ease: ease.out }}
     >
-      <DecoSunburst className="portal-sunburst" />
+      {module ? (
+        <m.img
+          src={absoluteImageUrl(module.cover)}
+          alt=""
+          className="portal-image"
+          initial={{ scale: 1.12 }}
+          animate={{ scale: 1 }}
+          transition={{ duration: 1.6, delay: 0.35, ease: ease.out }}
+        />
+      ) : (
+        <DecoSunburst className="portal-sunburst" />
+      )}
       <div className="portal-scrim" aria-hidden />
       <div className="portal-body">
         <p className="portal-eyebrow"><span className="portal-eyebrow-gem" aria-hidden />还没有在跑的桌</p>
-        <h2 className="portal-title portal-title--sm">门后还是空的</h2>
-        <p className="portal-scene">选一个模组，带调查员走进第一个故事。</p>
+        {module ? (
+          <>
+            <h2 className="portal-title">{module.title}</h2>
+            {module.description && <p className="portal-scene portal-scene--clamp">{module.description}</p>}
+          </>
+        ) : (
+          <>
+            <h2 className="portal-title portal-title--sm">门后还是空的</h2>
+            <p className="portal-scene">选一个模组，带调查员走进第一个故事。</p>
+          </>
+        )}
         <Link to="/game" className="portal-cta no-underline">
           <GiDoorway aria-hidden /> 开一局
         </Link>

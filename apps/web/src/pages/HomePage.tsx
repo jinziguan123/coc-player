@@ -59,7 +59,7 @@ export function HomePage() {
       </section>
 
       {/* 库存还没回来时不画拱门：先画空门再换成「上次那桌」会闪一下 */}
-      {inventory !== null && <HomePortal session={featured} />}
+      {inventory !== null && <HomePortal session={featured} coverModule={inventory.coverModule} />}
     </div>
   )
 }
